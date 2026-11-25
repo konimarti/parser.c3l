@@ -57,8 +57,8 @@ c3c test
 ```
 
 The conformance/resilience test suite looks for a sibling `c3c` checkout via
-the `C3C_CHECKOUT` environment variable (default `/home/km/Documents/c3c`);
-without one, those specific tests report it and skip rather than fail.
+the `C3C_CHECKOUT` environment variable (default `../c3c`); without one,
+those specific tests report it and skip rather than fail.
 
 ## License
 

@@ -14,10 +14,10 @@
      NOT expected here and is not asserted.
 
  The corpus lives in a sibling checkout, found via the C3C_CHECKOUT
- environment variable (default: /home/km/Documents/c3c). If that directory
- is not present, these tests report it and return without asserting
- anything, rather than failing on a machine that doesn't have the sibling
- repo -- but wherever that checkout exists, this IS the gate.
+ environment variable (default: ../c3c). If that directory is not present,
+ these tests report it and return without asserting anything, rather than
+ failing on a machine that doesn't have the sibling repo -- but wherever
+ that checkout exists, this IS the gate.
 *>
 module c3::parser::conformance;
 
@@ -33,7 +33,7 @@ fn String checkout_dir()
 {
 	String? v = env::tget_var("C3C_CHECKOUT");
 	if (try v) return v;
-	return "/home/km/Documents/c3c";
+	return "../c3c";
 }
 
 <* Every *.c3 and *.c3i file under `dir`, recursively. Result in temp memory. *>
