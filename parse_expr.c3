@@ -156,20 +156,6 @@ fn bool is_access_ident(TokenType t)
 	}
 }
 
-<*
- `(a::b::...)` starting at offset 1: true only if the path's last segment
- is a TYPE_IDENT, i.e. it names a type (`ns::Type`) rather than a call or
- constant (`ns::func(...)`, `ns::SOME_CONST`) -- `parse_type_path_prefix`
- accepts exactly this shape.
-*>
-fn bool path_prefix_leads_to_type(Parser* p) @local
-{
-	uint i = 1;
-	while (p.peek_type(i) == IDENT && p.peek_type(i + 1) == SCOPE) i += 2;
-	TokenType t = p.peek_type(i);
-	return t == TYPE_IDENT || t == CT_TYPE_IDENT;
-}
-
 <* Check whether '(' at current pos begins a type cast `(type)expr`. *>
 fn bool is_cast(Parser* p)
 {
@@ -177,10 +163,20 @@ fn bool is_cast(Parser* p)
 	TokenType next = p.peek_type(1);
 	// A module-path qualifier (`ns::Type`) also starts a type, same as a
 	// bare TYPE_IDENT -- `parse_base_type` reads either. Without this,
-	// `(ns::Type*)expr` was never tried as a cast at all.
+	// `(ns::Type*)expr` was never tried as a cast at all. Reuse
+	// `qualified_path_ends_in_type` (below) rather than re-deriving its
+	// "walk the path, check the last segment" logic here -- it expects
+	// the cursor ON the leading IDENT, one past the '(' this function
+	// itself is looking at.
 	bool starts_type = is_base_type(next) || next == TYPE_IDENT || next == CT_TYPE_IDENT
-		|| next == CT_TYPEOF || next == CT_TYPEFROM
-		|| (next == IDENT && p.peek_type(2) == SCOPE && path_prefix_leads_to_type(p));
+		|| next == CT_TYPEOF || next == CT_TYPEFROM;
+	if (!starts_type && next == IDENT)
+	{
+		uint saved_pos = p.pos;
+		p.pos++;
+		starts_type = qualified_path_ends_in_type(p);
+		p.pos = saved_pos;
+	}
 	if (!starts_type) return false;
 
 	// Scan forward to find the matching ')' at paren depth 0.
@@ -587,6 +583,10 @@ fn NodeId parse_type_as_expr(Parser* p, uint first) @local
  `PATH` expression, stays on the `parse_path_rest` route). Mirrors
  parse_decl.c3's `looks_like_qualified_type_path`, duplicated here rather
  than shared across the lane boundary these two files used to have.
+
+ Also called (with the cursor shifted past the opening '(') from `is_cast`
+ above, so `(ns::Type*)expr` is recognised as a cast while `(ns::func(...))`
+ and `(ns::CONST)` are not.
 *>
 fn bool qualified_path_ends_in_type(Parser* p) @local
 {
