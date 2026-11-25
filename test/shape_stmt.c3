@@ -262,7 +262,7 @@ fn void unterminated_compile_time_bodies_keep_eof_spans_valid()
 	foreach (src : sources)
 	{
 		ParseResult r = parser::parse(mem, src);
-		defer r.free();
+		defer r.free(); // c3vet:ignore
 		assert(r.has_errors(), "missing terminators are reported");
 		Report rep = invariants::check(&r);
 		assert(rep.edges_valid && rep.spans_nest, "EOF recovery keeps statement spans valid: %s", rep.detail);
