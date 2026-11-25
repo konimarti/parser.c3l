@@ -113,12 +113,13 @@ fn void Parser.error(&self, String msg)
 }
 
 <*
- Skip to just past the next `;`, or to a `}` at or below the current brace
- depth, and return an ERROR_STMT node spanning everything skipped.
+ Advance past the next `;`, or stop (without consuming) at a `}` at or
+ below the current brace depth. Shared scan behind `sync_stmt` below
+ (ERROR_STMT) and `parse_decl.c3`'s `sync_member` (ERROR_DECL) -- same
+ recovery, different error node kind.
 *>
-fn NodeId Parser.sync_stmt(&self)
+fn void Parser.sync_to_own_level(&self)
 {
-	uint first = self.pos;
 	int depth = 0;
 	while (!self.at_end())
 	{
@@ -129,19 +130,29 @@ fn NodeId Parser.sync_stmt(&self)
 			case RBRACE:
 				// A closing brace at our own level ends the statement; leave
 				// it for the enclosing block to consume.
-				if (depth == 0) return self.error_node(ERROR_STMT, first);
+				if (depth == 0) return;
 				depth--;
 			case EOS:
 				if (depth == 0)
 				{
 					self.advance();
-					return self.error_node(ERROR_STMT, first);
+					return;
 				}
 			default:
 				break;
 		}
 		self.advance();
 	}
+}
+
+<*
+ Skip to just past the next `;`, or to a `}` at or below the current brace
+ depth, and return an ERROR_STMT node spanning everything skipped.
+*>
+fn NodeId Parser.sync_stmt(&self)
+{
+	uint first = self.pos;
+	self.sync_to_own_level();
 	return self.error_node(ERROR_STMT, first);
 }
 

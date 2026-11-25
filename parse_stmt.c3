@@ -121,23 +121,10 @@ fn bool looks_like_local_decl(Parser* p) @local
 		}
 		return p.peek_type(at) == IDENT || p.peek_type(at) == CT_IDENT;
 	}
-	if (first != IDENT || p.peek_type(1) != SCOPE) return false;
-	uint at = 0;
-	while (true)
-	{
-		if (p.peek_type(at) != IDENT) return false;
-		at++;
-		if (p.peek_type(at) != SCOPE) return false;
-		at++;
-		TokenType component = p.peek_type(at);
-		if (component == TYPE_IDENT)
-		{
-			at++;
-			at = skip_type_lookahead_suffixes(p, at, true);
-			return p.peek_type(at) == IDENT || p.peek_type(at) == CT_IDENT;
-		}
-		if (component != IDENT) return false;
-	}
+	uint at = qualified_path_end(p, 0);
+	if (at == 0) return false;
+	at = skip_type_lookahead_suffixes(p, at, true);
+	return p.peek_type(at) == IDENT || p.peek_type(at) == CT_IDENT;
 }
 
 <* Advance a lookahead index past generic arguments and ordinary type suffixes. *>

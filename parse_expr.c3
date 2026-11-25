@@ -163,20 +163,10 @@ fn bool is_cast(Parser* p)
 	TokenType next = p.peek_type(1);
 	// A module-path qualifier (`ns::Type`) also starts a type, same as a
 	// bare TYPE_IDENT -- `parse_base_type` reads either. Without this,
-	// `(ns::Type*)expr` was never tried as a cast at all. Reuse
-	// `qualified_path_ends_in_type` (below) rather than re-deriving its
-	// "walk the path, check the last segment" logic here -- it expects
-	// the cursor ON the leading IDENT, one past the '(' this function
-	// itself is looking at.
+	// `(ns::Type*)expr` was never tried as a cast at all.
 	bool starts_type = is_base_type(next) || next == TYPE_IDENT || next == CT_TYPE_IDENT
-		|| next == CT_TYPEOF || next == CT_TYPEFROM;
-	if (!starts_type && next == IDENT)
-	{
-		uint saved_pos = p.pos;
-		p.pos++;
-		starts_type = qualified_path_ends_in_type(p);
-		p.pos = saved_pos;
-	}
+		|| next == CT_TYPEOF || next == CT_TYPEFROM
+		|| (next == IDENT && qualified_path_end(p, 1) != 1);
 	if (!starts_type) return false;
 
 	// Scan forward to find the matching ')' at paren depth 0.
@@ -423,7 +413,7 @@ fn NodeId parse_prefix_or_primary(Parser* p, Prec min) @local
 			// plain path: its final segment decides. A plain `IDENT` is the
 			// only one of this group that can even start such a chain (a
 			// path through CONST_IDENT/AT_IDENT segments is never a type).
-			if (t == IDENT && qualified_path_ends_in_type(p))
+			if (t == IDENT && qualified_path_end(p, 0) != 0)
 			{
 				return parse_type_as_expr(p, first);
 			}
@@ -576,40 +566,13 @@ fn NodeId parse_type_as_expr(Parser* p, uint first) @local
 	return p.finish(MEMBER_ACCESS, scope_tok, first, type_node, err);
 }
 
-<*
- True when the cursor starts a `foo::bar::Type` chain ending in a
- `TYPE_IDENT` -- i.e. a qualified type, not a qualified path to some other
- kind of name (a qualified constant like `env::X86_64`, which is a plain
- `PATH` expression, stays on the `parse_path_rest` route). Mirrors
- parse_decl.c3's `looks_like_qualified_type_path`, duplicated here rather
- than shared across the lane boundary these two files used to have.
-
- Also called (with the cursor shifted past the opening '(') from `is_cast`
- above, so `(ns::Type*)expr` is recognised as a cast while `(ns::func(...))`
- and `(ns::CONST)` are not.
-*>
-fn bool qualified_path_ends_in_type(Parser* p) @local
-{
-	uint ahead = 0;
-	if (p.peek_type(ahead) != IDENT) return false;
-	ahead++;
-	while (p.peek_type(ahead) == SCOPE)
-	{
-		ahead++;
-		if (p.peek_type(ahead) == TYPE_IDENT) return true;
-		if (p.peek_type(ahead) != IDENT) return false;
-		ahead++;
-	}
-	return false;
-}
-
 <* True when the cursor starts a type (for `parse_decl_or_expr`'s declaration branch). *>
 fn bool looks_like_decl_or_expr_type_start(Parser* p) @local
 {
 	TokenType t = p.peek_type();
 	if (is_base_type(t)) return true;
 	if (t == TYPE_IDENT || t == CT_TYPEOF || t == CT_TYPEFROM || t == CT_TYPE_IDENT) return true;
-	if (t == IDENT) return qualified_path_ends_in_type(p);
+	if (t == IDENT) return qualified_path_end(p, 0) != 0;
 	return false;
 }
 

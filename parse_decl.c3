@@ -146,34 +146,14 @@ fn NodeId parse_module_path(Parser* p) @local
 
  `Parser.sync_decl` is the wrong tool inside a struct/enum/interface body: it
  hunts for the next top-level-decl keyword and does not stop at a `}` at its
- own depth, so it can run past the end of the body it was called from. This
- is `Parser.sync_stmt`'s logic with an ERROR_DECL result, for decl-shaped
- nesting instead of statement-shaped nesting.
+ own depth, so it can run past the end of the body it was called from. Uses
+ `Parser.sync_to_own_level` (parse.c3) -- same recovery as `Parser.sync_stmt`,
+ just with an ERROR_DECL result for decl-shaped nesting.
 *>
 fn NodeId sync_member(Parser* p) @local
 {
 	uint first = p.pos;
-	int depth = 0;
-	while (!p.at_end())
-	{
-		switch (p.peek_type())
-		{
-			case LBRACE:
-				depth++;
-			case RBRACE:
-				if (depth == 0) return p.error_node(ERROR_DECL, first);
-				depth--;
-			case EOS:
-				if (depth == 0)
-				{
-					p.advance();
-					return p.error_node(ERROR_DECL, first);
-				}
-			default:
-				break;
-		}
-		p.advance();
-	}
+	p.sync_to_own_level();
 	return p.error_node(ERROR_DECL, first);
 }
 
@@ -361,40 +341,19 @@ fn NodeId[] parse_interface_impl_list(Parser* p) @local
  single-letter name like `T` lexes as `CONST_IDENT` and takes alias's
  other (always-parse_expr) dispatch branch, masking the bug in a
  same-looking but differently-routed repro.
+
+ A single token of lookahead (just checking for `IDENT` then `SCOPE`) is
+ not enough to tell a qualified type (`ns::SomeType`) from a qualified
+ *constant* (`env::X86_64 ? uint : CUInt`, a real alias target in the
+ corpus) -- both start the same way, so `qualified_path_end` walks the
+ whole path and checks what the final segment actually is.
 *>
 fn bool looks_like_param_type_start(Parser* p) @local
 {
 	TokenType t = p.peek_type();
 	if (t == TYPE_IDENT || is_base_type(t)) return p.peek_type(1) != SCOPE;
 	if (t == CT_TYPEOF || t == CT_TYPEFROM) return true;
-	if (t == IDENT) return looks_like_qualified_type_path(p);
-	return false;
-}
-
-<*
- True when the cursor starts a `foo::bar::Type` qualified type path --
- i.e. one or more `IDENT '::'` segments followed by a `TYPE_IDENT`.
-
- A single token of lookahead (just checking for `IDENT` then `SCOPE`) is
- not enough: `env::X86_64` and `env::SomeType` both start that way, but
- only the second is a type -- the first is a qualified *constant*
- (`env::X86_64 ? uint : CUInt`, a real alias target in the corpus) and
- must fall through to `parse_expr` instead. Walk the whole path with
- lookahead, consuming nothing, and check what the final segment actually
- is.
-*>
-fn bool looks_like_qualified_type_path(Parser* p) @local
-{
-	uint ahead = 0;
-	if (p.peek_type(ahead) != IDENT) return false;
-	ahead++;
-	while (p.peek_type(ahead) == SCOPE)
-	{
-		ahead++;
-		if (p.peek_type(ahead) == TYPE_IDENT) return true;
-		if (p.peek_type(ahead) != IDENT) return false;
-		ahead++;
-	}
+	if (t == IDENT) return qualified_path_end(p, 0) != 0;
 	return false;
 }
 
@@ -509,6 +468,23 @@ fn NodeId[] parse_parameters(Parser* p)
 }
 
 <*
+ Comma-separated `parse_param()` calls appended to `out`, until `)` (or
+ also `;` when `stop_at_eos`). Shared by `parse_param_list` and
+ `parse_macro_parameters`'s two parameter lists (the regular params, and
+ the trailing block param's own nested params) below.
+*>
+fn void collect_params(Parser* p, List{NodeId}* out, bool stop_at_eos) @local
+{
+	while (!p.at(RPAREN) && !p.at_end() && !(stop_at_eos && p.at(EOS)))
+	{
+		uint before = p.pos;
+		out.push(parse_param(p));
+		if (p.pos == before) p.advance();
+		if (!p.match(COMMA)) break;
+	}
+}
+
+<*
  The bare comma-separated parameter list, without the surrounding parens --
  shared with `parse_expr.c3`'s call-argument grammar: `call_arg_list ::=
  opt_arg_list (';' parameters)?` lets a call site declare typed block
@@ -521,13 +497,7 @@ fn NodeId[] parse_param_list(Parser* p)
 {
 	List{NodeId} out;
 	out.tinit();
-	while (!p.at(RPAREN) && !p.at(EOS) && !p.at_end())
-	{
-		uint before = p.pos;
-		out.push(parse_param(p));
-		if (p.pos == before) p.advance();
-		if (!p.match(COMMA)) break;
-	}
+	collect_params(p, &out, true);
 	return out.to_tarray();
 }
 
@@ -544,13 +514,7 @@ fn NodeId[] parse_macro_parameters(Parser* p) @local
 	List{NodeId} out;
 	out.tinit();
 	if (!p.expect(LPAREN, "expected '('")) return out.to_tarray();
-	while (!p.at(RPAREN) && !p.at(EOS) && !p.at_end())
-	{
-		uint before = p.pos;
-		out.push(parse_param(p));
-		if (p.pos == before) p.advance();
-		if (!p.match(COMMA)) break;
-	}
+	collect_params(p, &out, true);
 	if (p.match(EOS))
 	{
 		uint bfirst = p.pos;
@@ -560,13 +524,7 @@ fn NodeId[] parse_macro_parameters(Parser* p) @local
 			out.push(p.finish(PARAM, name, bfirst));
 			if (p.match(LPAREN))
 			{
-				while (!p.at(RPAREN) && !p.at_end())
-				{
-					uint before2 = p.pos;
-					out.push(parse_param(p));
-					if (p.pos == before2) p.advance();
-					if (!p.match(COMMA)) break;
-				}
+				collect_params(p, &out, false);
 				p.expect(RPAREN, "expected ')'");
 			}
 		}

@@ -132,6 +132,30 @@ fn NodeId parse_base_type(Parser* p, uint first)
 	}
 }
 
+<*
+ Lookahead over a `foo::bar::Type` chain starting at offset `start` from
+ the cursor. Returns the offset just past the chain if it ends in a
+ TYPE_IDENT (a type, not a qualified call or constant like `ns::func(...)`
+ or `ns::SOME_CONST`), or `start` unchanged if it doesn't -- so callers
+ that only want a yes/no check compare the result against `start`, and
+ callers that need to keep parsing past the type (suffixes, a trailing
+ name) get the position for free.
+*>
+fn uint qualified_path_end(Parser* p, uint start) @private
+{
+	uint at = start;
+	if (p.peek_type(at) != IDENT) return start;
+	at++;
+	while (p.peek_type(at) == SCOPE)
+	{
+		at++;
+		if (p.peek_type(at) == TYPE_IDENT) return at + 1;
+		if (p.peek_type(at) != IDENT) return start;
+		at++;
+	}
+	return start;
+}
+
 <* A `foo::bar::` qualifier preceding a type name. Cursor starts on the first IDENT. *>
 fn NodeId parse_type_path_prefix(Parser* p) @local
 {
