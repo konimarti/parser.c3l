@@ -156,13 +156,32 @@ fn bool is_access_ident(TokenType t)
 	}
 }
 
+<*
+ `(a::b::...)` starting at offset 1: true only if the path's last segment
+ is a TYPE_IDENT, i.e. it names a type (`ns::Type`) rather than a call or
+ constant (`ns::func(...)`, `ns::SOME_CONST`) -- `parse_type_path_prefix`
+ accepts exactly this shape.
+*>
+fn bool path_prefix_leads_to_type(Parser* p) @local
+{
+	uint i = 1;
+	while (p.peek_type(i) == IDENT && p.peek_type(i + 1) == SCOPE) i += 2;
+	TokenType t = p.peek_type(i);
+	return t == TYPE_IDENT || t == CT_TYPE_IDENT;
+}
+
 <* Check whether '(' at current pos begins a type cast `(type)expr`. *>
 fn bool is_cast(Parser* p)
 {
 	if (!p.at(LPAREN)) return false;
 	TokenType next = p.peek_type(1);
-	if (!is_base_type(next) && next != TYPE_IDENT && next != CT_TYPE_IDENT
-		&& next != CT_TYPEOF && next != CT_TYPEFROM) return false;
+	// A module-path qualifier (`ns::Type`) also starts a type, same as a
+	// bare TYPE_IDENT -- `parse_base_type` reads either. Without this,
+	// `(ns::Type*)expr` was never tried as a cast at all.
+	bool starts_type = is_base_type(next) || next == TYPE_IDENT || next == CT_TYPE_IDENT
+		|| next == CT_TYPEOF || next == CT_TYPEFROM
+		|| (next == IDENT && p.peek_type(2) == SCOPE && path_prefix_leads_to_type(p));
+	if (!starts_type) return false;
 
 	// Scan forward to find the matching ')' at paren depth 0.
 	uint depth = 0;

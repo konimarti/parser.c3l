@@ -446,6 +446,38 @@ fn void test_casts_paths_literals() @test
 		assert(r.ast.node(n.rhs).kind == INIT_LIST, "operand is INIT_LIST");
 	}
 
+	// 2b. Module-qualified pointer cast: `(ns::Point*)x` -- the cast's type
+	// is a path-qualified name, not a bare TYPE_IDENT.
+	{
+		ParseResult r = parse_snippet("(ns::Point*)x");
+		defer r.free();
+		Report rep = invariants::check(&r);
+		assert(rep.spans_nest && rep.edges_valid, "invariants hold: %s", rep.detail);
+
+		NodeId e = get_expr(&r);
+		Node* n = r.ast.node(e);
+		assert(n.kind == CAST, "top is CAST");
+		Node* ty = r.ast.node(n.lhs);
+		assert(ty.kind == TYPE_PTR, "type is a pointer");
+		assert(r.ast.node(ty.lhs).kind == TYPE_NAME, "pointee is a named type");
+		assert(r.ast.node(n.rhs).kind == IDENT, "operand is x");
+	}
+
+	// 2c. A module-qualified CALL in parens must not be mistaken for a
+	// cast just because it starts with `ident::` -- `ns::func(...)` has a
+	// lowercase last path segment, so it's never a type.
+	{
+		ParseResult r = parse_snippet("(ns::func(1, 2) ?? 0)!");
+		defer r.free();
+		Report rep = invariants::check(&r);
+		assert(rep.spans_nest && rep.edges_valid, "invariants hold: %s", rep.detail);
+		assert(!r.has_errors(), "no parse errors");
+
+		NodeId e = get_expr(&r);
+		assert(r.ast.node(e).kind == RETHROW,
+			"top is the postfix '!' on the parenthesised expression");
+	}
+
 	// 3. Path expressions: `std::io::printfn` (a module path) vs
 	// `int::max` (a type-property access -- MEMBER_ACCESS with the type
 	// as the object, not PATH; a bare type is never a module path).
