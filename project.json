@@ -4,15 +4,14 @@
 	"output": "build",
 	"dependency-search-paths": [ "lib" ],
 	"dependencies": [ "lexer" ],
-	"sources": [ "src/*", "test/**" ],
+	"sources": [ "src/*" ],
+	"test-sources": [ "test/**" ],
 	"targets": {
-		"parser": {
-			"type": "static-lib",
-			"no-entry": true
+		"parsertest": {
+			"type": "test"
 		},
-		"source_lib": {
-			"type": "source-lib",
-			"sources": [ "src/*" ]
+		"parser": {
+			"type": "source-lib"
 		}
 	}
 }
