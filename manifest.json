@@ -1,5 +1,6 @@
 {
   "provides" : "parser",
+  "sources" : [ "src/**" ],
   "targets" : {
     "android-aarch64" : {},
     "freebsd-x64" : {},
