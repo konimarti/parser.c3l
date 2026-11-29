@@ -116,7 +116,10 @@ fn NodeId parse_base_type(Parser* p, uint first)
 				if (!p.at(TYPE_IDENT))
 				{
 					p.error("expected a type name after '::'");
-					return p.error_node(ERROR_EXPR, p.pos);
+					// The error node covers the qualifier, which is the node
+					// added last and has nothing to hang from.
+					p.ast.nodes.remove_last();
+					return p.error_node(ERROR_EXPR, first);
 				}
 				return parse_named_type(p, first, qualifier);
 			}
@@ -217,10 +220,14 @@ fn NodeId parse_array_suffix(Parser* p, NodeId elem, uint first) @local
 	return p.finish(TYPE_ARRAY, lb, first, elem, len);
 }
 
-<* `'[<' (constant_expr | '*') '>]'`, optionally followed by `@simd` (left for the caller's own opt_attributes to pick up). *>
+<*
+ `'[<' (constant_expr | '*') '>]' '@simd'?`. `@simd` is part of the vector
+ type, as in the compiler: TYPE_VEC's span ends with it.
+*>
 fn NodeId parse_vec_suffix(Parser* p, NodeId elem, uint first) @local
 {
 	uint lv = p.advance();
+	// The compiler rejects '@simd' on the inferred `[<*>]`.
 	if (p.match(STAR))
 	{
 		p.expect(RVEC, "expected '>]'");
@@ -228,6 +235,7 @@ fn NodeId parse_vec_suffix(Parser* p, NodeId elem, uint first) @local
 	}
 	NodeId len = parse_expr(p);
 	p.expect(RVEC, "expected '>]'");
+	if (p.at(AT_IDENT) && p.peek().text == "@simd") p.advance();
 	return p.finish(TYPE_VEC, lv, first, elem, len);
 }
 

@@ -18,13 +18,13 @@
  | ELVIS / OPTELSE      | `?:` / `??`    | left           | right          |
  | UNARY / POSTFIX      | the operator   | operand        | NONE           |
  | SUBSCRIPT            | `[`            | object         | index          |
- | MEMBER_ACCESS        | `.`            | object         | IDENT node     |
+ | MEMBER_ACCESS        | `.` / `::`     | object / type  | member name    |
  | CAST                 | `(`            | type           | operand        |
  | RANGE                | `..`           | low            | high           |
  | TRY_EXPR/CATCH_EXPR  | keyword        | operand        | NONE           |
  | FORCE_UNWRAP/RETHROW | `!!` / `!`     | operand        | NONE           |
  | SPLAT                | `...`          | operand        | NONE           |
-| ARG                  | `:` / `=`      | name           | value          |
+| ARG                  | `:` `=` `.`    | name           | value          |
  | WHILE                | `while`        | condition      | body           |
  | DO                   | `do`           | body           | condition/NONE |
  | CASE                 | `case`         | label expr     | body           |
@@ -42,7 +42,18 @@
  | leaves (IDENT, PATH, |                |                |                |
  | literals, TYPE_BASE, | the token      | NONE           | NONE           |
  | TYPE_INFERRED,       |                |                |                |
- | ERROR_*)             |                |                |                |
+ | ERROR_EXPR)          |                |                |                |
+
+ **Member and argument names.** MEMBER_ACCESS's `tok` is `::` for a type
+ property (`int::max`), whose `lhs` is the type. Its `rhs` is an IDENT, an
+ ERROR_EXPR over a token that cannot be a member name, or, after `.` only, the
+ CALL that stands for `$eval(expr)`: its `tok` is `$eval` and its children are
+ the CT_IDENT_EXPR `$eval` and `expr`. ARG's `tok` is the `:` or `=` between
+ name and value, except for a call argument spelled `.name = value`, where it
+ is the `.`. Its name is an IDENT or such a `$eval` CALL. A `.name` argument
+ without a value is no ARG, only the name node. In an initializer list a
+ designator with a value (`.name = value`, `[i] = value`) is an ASSIGN, whose
+ `tok` is the designator's first token (`.` or `[`), not the `=`.
 
  **`TYPE_NAME` is a deliberate exception to the leaf bucket above:** a named
  type may carry a module-path qualifier (`std::io::SomeType`), so its `lhs` is
@@ -92,9 +103,10 @@
  | DECL / BITSTRUCT_DECL | attribute `ATTR`..., then member... (`MEMBER` |
  |                       | or a nested anonymous STRUCT_DECL/UNION_DECL/ |
  |                       | BITSTRUCT_DECL)                               |
- | ENUM_DECL / CONSTDEF  | implemented-interface `TYPE_*`..., own        |
- | / CONSTSET            | attribute `ATTR`..., enum parameter `PARAM`...|
- |                       | constant `ENUM_CONST`...                      |
+ | ENUM_DECL / CONSTDEF  | implemented-interface `TYPE_*`..., underlying |
+ | / CONSTSET            | `TYPE_*` if written (the one after the `:`),  |
+ |                       | own attribute `ATTR`..., enum parameter       |
+ |                       | `PARAM`..., constant `ENUM_CONST`...          |
  | INTERFACE_DECL        | parent interface `TYPE_*`..., own attribute   |
  |                       | `ATTR`..., method `FN_DECL`...                |
  | ENUM_CONST            | attribute `ATTR`..., associated value...      |
@@ -131,6 +143,40 @@
  | CT_ERROR_DECL         | message, extra-arg...                         |
  | TYPEDEF_DECL          | target type, implemented-interface `TYPE_*`...|
  | ALIAS_DECL            | value/type/PATH node, attribute `ATTR`...     |
+ | ERROR_DECL /          | whatever could be parsed inside the broken    |
+ | ERROR_STMT            | region, often nothing: nodes finished before  |
+ |                       | the error, and the `BLOCK` of each braced     |
+ |                       | block skipped over during recovery            |
+
+ ## Tree shape
+
+ The arena is a tree: every node but the sentinel is reached from `root`
+ exactly once, a child's span lies inside its parent's, and siblings do not
+ overlap. Children are listed in source order, except where a layout above
+ has fixed slots out of that order: FOREACH / FOREACH_R / CT_FOREACH
+ (variables last), GLOBAL_DECL (initializer before the names), PARAM and
+ CONST_DECL (initializer before the attributes), TYPEDEF_DECL and ALIAS_DECL
+ (target first), ENUM_DECL (parameters after the attributes).
+
+ - **Missing constructs.** Every node covers at least one token of its own, so
+   what is not there is `NONE`, even in a slot that valid code always fills
+   (the right operand in `a +` at the end of a file). The ParseError list
+   says where. An ERROR_EXPR stands for tokens that were consumed.
+ - **Error nodes** (ERROR_DECL, ERROR_STMT) may have children, see the table.
+   A function whose header is broken but still followed by a block is an
+   FN_DECL / MACRO_DECL with that block as its body.
+ - **Several declarators.** `int a, b;` is two VAR_DECL statements in the
+   enclosing statement list (in a brace-less BLOCK where only one statement
+   fits), and `int x, y;` in a struct is two MEMBERs. Only the first has the
+   type; a later one has `NONE` there, takes the type of the one before it,
+   and starts at its name. The last one ends with the `;`.
+ - **`@simd`** after a vector type is part of the type: it has no node of its
+   own, TYPE_VEC's span ends with it, and the TYPE_VEC stands for it.
+ - **Comma lists in one slot.** `a, b` in a `for` / `$for` clause or in a
+   condition is a left-deep BINARY chain whose `tok` is the comma.
+ - **`case a..b:`** has a RANGE as its label.
+ - **`try` / `catch` bindings** (`try T x = e`) are TRY_EXPR / CATCH_EXPR
+   around a VAR_DECL (type or `NONE`, value `e`).
 
  `is_list_bearing` is the single source of truth for which shape a kind uses,
  and every kind added must appear in it and in one of the tables above, in the
@@ -139,6 +185,10 @@
  Every node carries `first_tok`/`last_tok` covering its whole subtree, so a
  diagnostic gets an exact range without recomputation and span nesting is
  checkable.
+
+ Grouping parentheses have no node. They belong to the node *around* the
+ grouped expression: in `(a + 2) * 3` the `*` node starts at `(` and its left
+ operand spans `a + 2`. No node's span holds only one half of a bracket pair.
 *>
 module c3::parser;
 
@@ -431,6 +481,8 @@ fn bool NodeKind.is_list_bearing(self)
 		case CT_ERROR_DECL:
 		case TYPEDEF_DECL:
 		case ALIAS_DECL:
+		case ERROR_DECL:
+		case ERROR_STMT:
 			return true;
 		default:
 			return false;

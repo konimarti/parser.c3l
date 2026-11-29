@@ -9,8 +9,8 @@
      c3f met, over the same stdlib.
    - RESILIENCE corpus (816 files: c3c/test/test_suite, most of them
      DELIBERATELY invalid -- 662 carry "// #error" annotations by design):
-     the parser must never crash or hang, and invariants 1/2 (span nesting,
-     edge validity) must still hold even on garbage. Zero ERROR_* nodes is
+     the parser must never crash or hang, and the tree invariants
+     (`Report.shape_ok`) must still hold even on garbage. Zero ERROR_* nodes is
      NOT expected here and is not asserted.
 
  The corpus lives in a sibling checkout, found via the C3C_CHECKOUT
@@ -108,7 +108,7 @@ fn Summary run_over(String[] files, bool require_no_errors)
 					s.with_errors++;
 				}
 				Report rep = invariants::check(&r);
-				if (!rep.edges_valid || !rep.spans_nest)
+				if (!rep.shape_ok())
 				{
 					s.invariant_failures++;
 					s.note(f, rep.detail);
@@ -163,14 +163,14 @@ fn void conformance_corpus_is_clean() @test
 	assert(s.files > 0, "found no corpus files under '%s' -- is C3C_CHECKOUT right?", base);
 	assert(s.crashed == 0, "the parser could not read %d file(s)", s.crashed);
 	assert(s.invariant_failures == 0,
-		"%d file(s) violate span/edge invariants -- see the detail above", s.invariant_failures);
+		"%d file(s) violate the tree invariants -- see the detail above", s.invariant_failures);
 	assert(s.with_errors == 0,
 		"%d conformance file(s) produced parse errors on VALID C3 -- see the detail above", s.with_errors);
 }
 
 <*
  The resilience half: the deliberately-broken test_suite must never crash
- the parser and must never violate span nesting or edge validity, but is
+ the parser, and the arena must still be a tree (`Report.shape_ok`), but it is
  NOT required to parse error-free -- most of it is error-free by accident
  of being a semantic (not syntactic) test, not by this test's design.
 *>
@@ -192,6 +192,6 @@ fn void resilience_corpus_does_not_crash() @test
 	assert(s.files > 0, "found no files under '%s' -- is C3C_CHECKOUT right?", dir);
 	assert(s.crashed == 0, "the parser could not read %d file(s)", s.crashed);
 	assert(s.invariant_failures == 0,
-		"%d file(s) violate span/edge invariants even though those invariants must hold on ANY input",
+		"%d file(s) violate the tree invariants even though those must hold on ANY input",
 		s.invariant_failures);
 }

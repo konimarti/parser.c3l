@@ -156,56 +156,86 @@ fn bool is_access_ident(TokenType t)
 	}
 }
 
-<* Check whether '(' at current pos begins a type cast `(type)expr`. *>
+<*
+ True when the '(' at the cursor begins a type cast `(type)expr`: the parens
+ hold exactly one type, and what follows them can start an operand.
+
+ Pure lookahead on purpose. Trying `parse_type` and rewinding on failure
+ parses everything inside the brackets twice, once per nesting level, which
+ is exponential for `(int[(int[(int[...`. It must tell a cast `(void*)ptr`
+ from a parenthesised type-property expression `(void*::alignment) * 2`.
+*>
 fn bool is_cast(Parser* p)
 {
 	if (!p.at(LPAREN)) return false;
-	TokenType next = p.peek_type(1);
-	// A module-path qualifier (`ns::Type`) also starts a type, same as a
-	// bare TYPE_IDENT -- `parse_base_type` reads either. Without this,
-	// `(ns::Type*)expr` was never tried as a cast at all.
-	bool starts_type = is_base_type(next) || next == TYPE_IDENT || next == CT_TYPE_IDENT
-		|| next == CT_TYPEOF || next == CT_TYPEFROM
-		|| (next == IDENT && qualified_path_end(p, 1) != 1);
-	if (!starts_type) return false;
-
-	// Scan forward to find the matching ')' at paren depth 0.
-	uint depth = 0;
-	uint i = p.pos;
-	sz len = p.toks.len();
-	while ((sz)i < len)
+	uint at = 1;
+	TokenType t = p.peek_type(at);
+	if (is_base_type(t) || t == TYPE_IDENT || t == CT_TYPE_IDENT)
 	{
-		TokenType tt = p.toks.type_at(i);
-		if (tt == LPAREN || tt == LBRACKET || tt == LBRACE)
-		{
-			depth++;
-		}
-		else if (tt == RPAREN || tt == RBRACKET || tt == RBRACE)
-		{
-			depth--;
-			if (depth == 0)
-			{
-				// Found matching ')'. Look at what follows.
-				TokenType after = p.toks.type_at(i + 1);
-				return can_start_unary_expr(after);
-			}
-		}
-		i++;
+		at++;
 	}
-	return false;
+	else if (t == CT_TYPEOF || t == CT_TYPEFROM)
+	{
+		if (p.peek_type(at + 1) != LPAREN) return false;
+		at = skip_brackets(p, at + 1);
+	}
+	else
+	{
+		// A module-path qualifier (`ns::Type`) also starts a type.
+		at = qualified_path_end(p, at);
+		if (at == 1) return false;
+	}
+	while (true)
+	{
+		t = p.peek_type(at);
+		if (t == STAR)
+		{
+			at++;
+		}
+		else if (t == LBRACKET || t == LVEC || t == LBRACE)
+		{
+			at = skip_brackets(p, at);
+			if (t == LVEC && p.peek_type(at) == AT_IDENT && p.peek(at).text == "@simd") at++;
+		}
+		else
+		{
+			break;
+		}
+	}
+	if (p.peek_type(at) == QUESTION) at++;
+	return p.peek_type(at) == RPAREN && can_start_unary_expr(p.peek_type(at + 1));
 }
 
-<* Emit an error and produce a safe ERROR_EXPR node that never exceeds the token stream. *>
+<*
+ The offset just past the bracket that closes the one at offset `at`, or the
+ offset of the end of the file when nothing closes it.
+*>
+fn uint skip_brackets(Parser* p, uint at) @local
+{
+	int depth = 0;
+	while (true)
+	{
+		switch (p.peek_type(at))
+		{
+			case LPAREN: case LBRACKET: case LBRACE: case LVEC:
+				depth++;
+			case RPAREN: case RBRACKET: case RBRACE: case RVEC:
+				depth--;
+				if (depth <= 0) return at + 1;
+			case EOF:
+				return at;
+			default:
+				break;
+		}
+		at++;
+	}
+}
+
+<* Emit an error and consume one token as an ERROR_EXPR; NONE at the end of the file. *>
 fn NodeId parse_error_expr(Parser* p, String msg) @local
 {
 	p.error(msg);
-	if (p.at_end())
-	{
-		uint last = p.toks.len() > 0 ? (uint)p.toks.len() - 1 : 0;
-		return p.ast.add(ERROR_EXPR, last, last, last);
-	}
-	uint at = p.advance();
-	return p.error_node(ERROR_EXPR, at);
+	return p.error_node(ERROR_EXPR, p.advance());
 }
 
 <*
@@ -217,10 +247,23 @@ fn NodeId parse_expr(Parser* p, Prec min = Prec.LOWEST)
 	if (!p.enter()) return parse_error_expr(p, "expression nests too deeply");
 	defer p.leave();
 
+	uint start = p.pos;
 	NodeId lhs = parse_prefix_or_primary(p, min);
 
+	return parse_expr_rest(p, lhs, start, min);
+}
+
+<*
+ The postfix and binary operators that follow the already parsed operand `lhs`.
+
+ `start` is the token `lhs` was parsed from. It is where every node built here
+ begins: for a parenthesized operand that is the '(', which `lhs` itself does
+ not cover.
+*>
+fn NodeId parse_expr_rest(Parser* p, NodeId lhs, uint start, Prec min)
+{
 	// Postfix operations bind tighter than any binary operator.
-	lhs = parse_postfix(p, lhs);
+	lhs = parse_postfix(p, lhs, start);
 
 	// Precedence climbing for binary / infix operators.
 	while (!p.at_end())
@@ -230,7 +273,6 @@ fn NodeId parse_expr(Parser* p, Prec min = Prec.LOWEST)
 		if (prec == Prec.LOWEST || prec < min) break;
 
 		uint op_tok = p.advance();
-		uint first = p.ast.node(lhs).first_tok;
 
 		// As soon as an operator is consumed, a following '{' is not a statement block.
 		bool saved_no_init = p.no_init_list;
@@ -241,7 +283,7 @@ fn NodeId parse_expr(Parser* p, Prec min = Prec.LOWEST)
 			// Right-associative: recurse at the same precedence.
 			NodeId rhs = parse_expr(p, Prec.ASSIGNMENT);
 			p.no_init_list = saved_no_init;
-			lhs = p.finish(ASSIGN, op_tok, first, lhs, rhs);
+			lhs = p.finish(ASSIGN, op_tok, start, lhs, rhs);
 		}
 		else if (prec == Prec.TERNARY)
 		{
@@ -252,19 +294,19 @@ fn NodeId parse_expr(Parser* p, Prec min = Prec.LOWEST)
 				NodeId else_expr = parse_expr(p, Prec.TERNARY);
 				p.no_init_list = saved_no_init;
 				NodeId[<2>] range = p.ast.add_children({ lhs, then_expr, else_expr });
-				lhs = p.finish(TERNARY, op_tok, first, range[0], range[1]);
+				lhs = p.finish(TERNARY, op_tok, start, range[0], range[1]);
 			}
 			else if (op_type == ELVIS)
 			{
 				NodeId rhs = parse_expr(p, Prec.TERNARY);
 				p.no_init_list = saved_no_init;
-				lhs = p.finish(ELVIS, op_tok, first, lhs, rhs);
+				lhs = p.finish(ELVIS, op_tok, start, lhs, rhs);
 			}
 			else // QUESTQUEST
 			{
 				NodeId rhs = parse_expr(p, Prec.TERNARY);
 				p.no_init_list = saved_no_init;
-				lhs = p.finish(OPTELSE, op_tok, first, lhs, rhs);
+				lhs = p.finish(OPTELSE, op_tok, start, lhs, rhs);
 			}
 		}
 		else
@@ -273,11 +315,11 @@ fn NodeId parse_expr(Parser* p, Prec min = Prec.LOWEST)
 			Prec next_prec = (Prec)((char)prec + 1);
 			NodeId rhs = parse_expr(p, next_prec);
 			p.no_init_list = saved_no_init;
-			lhs = p.finish(BINARY, op_tok, first, lhs, rhs);
+			lhs = p.finish(BINARY, op_tok, start, lhs, rhs);
 		}
 
 		// Re-apply postfix operators to the newly created lhs (e.g. `(a + b).x` or `a + b[0]`).
-		lhs = parse_postfix(p, lhs);
+		lhs = parse_postfix(p, lhs, start);
 	}
 
 	return lhs;
@@ -343,31 +385,14 @@ fn NodeId parse_prefix_or_primary(Parser* p, Prec min) @local
 	{
 		if (is_cast(p))
 		{
-			// `is_cast`'s lookahead only predicts that the parens start
-			// with a type-shaped token and are followed by something that
-			// could continue an expression -- it cannot tell a true cast
-			// `(void*)ptr` from a parenthesised type-property expression
-			// like `(void*::alignment) * 2`, since both start with
-			// `LPAREN base-type` and both are followed by a unary-start
-			// token (`::` isn't even checked there). So: try the cast
-			// parse, and if what follows the type isn't `)`, the
-			// prediction was wrong -- rewind and fall through to the
-			// plain parenthesised-expression path, which (via
-			// parse_type_as_expr) correctly reads the whole thing as one
-			// type-property expression instead.
-			uint saved_pos = p.pos;
 			p.advance(); // consume '('
 			NodeId type_node = parse_type(p);
-			if (p.at(RPAREN))
-			{
-				p.advance();
-				bool saved = p.no_init_list;
-				p.no_init_list = false;
-				NodeId operand = parse_expr(p, Prec.UNARY);
-				p.no_init_list = saved;
-				return p.finish(CAST, first, first, type_node, operand);
-			}
-			p.pos = saved_pos;
+			p.expect(RPAREN, "expected ')' after cast type");
+			bool saved = p.no_init_list;
+			p.no_init_list = false;
+			NodeId operand = parse_expr(p, Prec.UNARY);
+			p.no_init_list = saved;
+			return p.finish(CAST, first, first, type_node, operand);
 		}
 		// Regular parenthesized expression.
 		p.advance(); // consume '('
@@ -552,7 +577,22 @@ fn NodeId parse_prefix_or_primary(Parser* p, Prec min) @local
 *>
 fn NodeId parse_type_as_expr(Parser* p, uint first) @local
 {
-	NodeId type_node = parse_type(p);
+	return parse_type_property(p, parse_type(p), first);
+}
+
+<*
+ The expression that begins with the type `type_node`, parsed from token
+ `first`. For a caller that read a type expecting a declaration and found
+ none, so that nothing has to be parsed twice.
+*>
+fn NodeId parse_expr_after_type(Parser* p, NodeId type_node, uint first, Prec min)
+{
+	return parse_expr_rest(p, parse_type_property(p, type_node, first), first, min);
+}
+
+<* The optional `::property` after a type used as an expression. *>
+fn NodeId parse_type_property(Parser* p, NodeId type_node, uint first) @local
+{
 	if (!p.at(SCOPE)) return type_node;
 
 	uint scope_tok = p.advance();
@@ -614,7 +654,7 @@ fn NodeId parse_decl_or_expr(Parser* p) @local
 
 	if (looks_like_decl_or_expr_type_start(p))
 	{
-		uint saved_pos = p.pos;
+		uint type_first = p.pos;
 		NodeId type_node = parse_type(p);
 		if (p.at(IDENT) || p.at(CT_IDENT))
 		{
@@ -623,7 +663,8 @@ fn NodeId parse_decl_or_expr(Parser* p) @local
 			if (p.match(EQ)) init = parse_expr(p, Prec.LOWEST);
 			return p.finish(VAR_DECL, name_tok, first, type_node, init);
 		}
-		p.pos = saved_pos;
+		// No name: the type is the start of an expression.
+		return parse_expr_after_type(p, type_node, type_first, Prec.LOWEST);
 	}
 
 	return parse_expr(p, Prec.LOWEST);
@@ -691,11 +732,10 @@ fn NodeId parse_subscript_or_slice(Parser* p, NodeId lhs, uint first) @local
 }
 
 <* Parse postfix operations: subscripts, slices, calls, member access, ++, --, !, !!. *>
-fn NodeId parse_postfix(Parser* p, NodeId lhs) @local
+fn NodeId parse_postfix(Parser* p, NodeId lhs, uint first) @local
 {
 	while (!p.at_end())
 	{
-		uint first = p.ast.node(lhs).first_tok;
 		TokenType t = p.peek_type();
 
 		if (t == LBRACKET)
@@ -817,24 +857,9 @@ fn NodeId parse_postfix(Parser* p, NodeId lhs) @local
 			else if (p.at(CT_EVAL))
 			{
 				// `.$eval(expr)` (grammar.y's access_ident alternative): a
-				// dynamically-named member access. $eval's own `(expr)` is
-				// part of this one primary form, not a generic postfix
-				// call (unlike a bare top-level `$eval(expr)`, which
-				// relies on this same file's CALL postfix to consume the
-				// parens) -- `.` binds its child at primary precedence
-				// only, with no postfix step of its own.
-				uint eval_first = p.pos;
-				uint eval_tok = p.advance();
-				NodeId eval_leaf = p.finish(CT_IDENT_EXPR, eval_tok, eval_first);
-				p.expect(LPAREN, "expected '(' after '$eval'");
-				bool saved = p.no_init_list;
-				p.no_init_list = false;
-				NodeId inner = parse_expr(p, Prec.LOWEST);
-				p.no_init_list = saved;
-				p.expect(RPAREN, "expected ')' after '$eval'");
-				NodeId[<2>] range = p.ast.add_children({ eval_leaf, inner });
-				NodeId id_node = p.finish(CALL, eval_tok, eval_first, range[0], range[1]);
-				lhs = p.finish(MEMBER_ACCESS, dot, first, lhs, id_node);
+				// dynamically-named member access.
+				NodeId name = parse_eval_name(p);
+				lhs = p.finish(MEMBER_ACCESS, dot, first, lhs, name);
 			}
 			else if (is_access_ident(p.peek_type()))
 			{
@@ -881,6 +906,26 @@ fn NodeId parse_postfix(Parser* p, NodeId lhs) @local
 	return lhs;
 }
 
+<*
+ `$eval(expr)` standing for a name, after a '.' or before the ':' of a named
+ argument: a CALL of the `$eval` leaf. The parentheses are part of this form,
+ not a postfix call that further operators could follow.
+*>
+fn NodeId parse_eval_name(Parser* p) @local
+{
+	uint first = p.pos;
+	uint eval_tok = p.advance();
+	NodeId eval_leaf = p.finish(CT_IDENT_EXPR, eval_tok, first);
+	p.expect(LPAREN, "expected '(' after '$eval'");
+	bool saved = p.no_init_list;
+	p.no_init_list = false;
+	NodeId inner = parse_expr(p, Prec.LOWEST);
+	p.no_init_list = saved;
+	p.expect(RPAREN, "expected ')' after '$eval'");
+	NodeId[<2>] range = p.ast.add_children({ eval_leaf, inner });
+	return p.finish(CALL, eval_tok, first, range[0], range[1]);
+}
+
 <* Parse one argument in a call argument list. *>
 fn NodeId parse_call_arg(Parser* p) @local
 {
@@ -890,10 +935,18 @@ fn NodeId parse_call_arg(Parser* p) @local
 	if (p.at(DOT))
 	{
 		uint dot = p.advance();
-		if (is_access_ident(p.peek_type()))
+		if (p.at(CT_EVAL) || is_access_ident(p.peek_type()))
 		{
-			uint id_tok = p.advance();
-			NodeId id_node = p.finish(IDENT, id_tok, id_tok);
+			NodeId id_node;
+			if (p.at(CT_EVAL))
+			{
+				id_node = parse_eval_name(p);
+			}
+			else
+			{
+				uint id_tok = p.advance();
+				id_node = p.finish(IDENT, id_tok, id_tok);
+			}
 			if (p.match(EQ))
 			{
 				NodeId val = parse_expr(p, Prec.LOWEST);
@@ -903,6 +956,15 @@ fn NodeId parse_call_arg(Parser* p) @local
 		}
 		p.error("expected identifier after '.'");
 		return p.error_node(ERROR_EXPR, dot);
+	}
+
+	// `$eval("name"): expr`, a computed argument name.
+	if (p.at(CT_EVAL) && p.peek_type(1) == LPAREN && p.peek_type(skip_brackets(p, 1)) == COLON)
+	{
+		NodeId name = parse_eval_name(p);
+		uint colon = p.advance();
+		NodeId val = parse_expr(p, Prec.LOWEST);
+		return p.finish(ARG, colon, first, name, val);
 	}
 
 	// Named argument: `arg_name ':' expr` -- grammar.y's arg_name is IDENT,
@@ -936,23 +998,33 @@ fn NodeId parse_designator_path(Parser* p, uint elem_first) @local
 		if (p.at(DOT))
 		{
 			uint dot = p.advance();
-			if (!is_access_ident(p.peek_type()))
+			NodeId id_node;
+			if (p.at(CT_EVAL))
+			{
+				id_node = parse_eval_name(p);
+			}
+			else if (is_access_ident(p.peek_type()))
+			{
+				uint id_tok = p.advance();
+				id_node = p.finish(IDENT, id_tok, id_tok);
+			}
+			else
 			{
 				p.error("expected identifier after '.'");
 				return target == NONE ? p.error_node(ERROR_EXPR, dot) : target;
 			}
-			uint id_tok = p.advance();
-			NodeId id_node = p.finish(IDENT, id_tok, id_tok);
 			target = target == NONE ? id_node : p.finish(MEMBER_ACCESS, dot, elem_first, target, id_node);
 		}
 		else if (p.at(LBRACKET))
 		{
 			uint lbrack = p.advance();
+			uint low_first = p.pos;
 			NodeId idx = parse_expr(p, Prec.LOWEST);
-			if (p.match(DOTDOT))
+			if (p.at(DOTDOT))
 			{
+				uint dots = p.advance();
 				NodeId high = parse_expr(p, Prec.LOWEST);
-				idx = p.finish(RANGE, lbrack, elem_first, idx, high);
+				idx = p.finish(RANGE, dots, low_first, idx, high);
 			}
 			p.expect(RBRACKET, "expected ']' after index designator");
 			target = target == NONE ? idx : p.finish(SUBSCRIPT, lbrack, elem_first, target, idx);

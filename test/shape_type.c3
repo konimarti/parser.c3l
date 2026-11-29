@@ -194,3 +194,32 @@ fn void malformed_type_recovers()
 	assert(r.has_errors(), "a missing type before '=' must be reported");
 	assert(r.ast.root != parser::NONE, "a tree is still produced");
 }
+
+fn void a_simd_attribute_belongs_to_the_vector_type()
+{
+	String[*] sources = {
+		"fn int[<4>] @simd f() => {};", "struct Sx { int[<4>] @simd v; }", "alias Vv = int[<4>] @simd;",
+		"fn void f(int[<4>] @simd a, int[<4>] @simd) {}", "int[<4>] @simd g @private;",
+		"fn void f() { int[<4>] @simd v; $Typeof(v)[<2>] @simd w; x = (int[<4>] @simd)y; foreach (int[<2>] @simd e : v) {} }",
+	};
+	foreach (source : sources)
+	{
+		ParseResult r = parser::parse(mem, source);
+		defer r.free();
+		assert(!r.has_errors(), "%s: %s", source, r.errors.len() ? r.errors[0].msg : "lex");
+		bool found = false;
+		for (parser::NodeId i = 1; i < r.ast.len(); i++)
+		{
+			if (r.ast.kind(i) == TYPE_VEC && r.toks.text_at(r.ast.node(i).last_tok) == "@simd") found = true;
+		}
+		assert(found, "%s: a TYPE_VEC ends with the attribute", source);
+	}
+}
+
+fn void the_vector_type_stands_for_its_simd_attribute()
+{
+	ParseResult r = parser::parse(mem, "alias Vv = int[<4>] @simd;");
+	defer r.free();
+	Report rep = invariants::check(&r);
+	assert(rep.ok(), "%s", rep.detail);
+}

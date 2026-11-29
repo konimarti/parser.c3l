@@ -43,6 +43,13 @@ enum Prec : char
 <* Deeply nested input is a recovery event, not a stack overflow. *>
 const uint MAX_DEPTH = 256;
 
+<* The one error that reports an exhausted step budget: always a parser bug. *>
+const String GAVE_UP = "parser stopped: no progress within its step budget";
+
+<* Steps (productions entered and errors recorded) allowed per token, on top of a fixed floor. *>
+const sz STEPS_PER_TOKEN = 16;
+const sz STEPS_FLOOR = 1024;
+
 struct Parser
 {
 	TokenList*      toks;
@@ -58,6 +65,9 @@ struct Parser
 	*>
 	bool            no_init_list;
 	uint            depth;
+	<* Steps taken and allowed, see `Parser.step`. The budget is 0 until the first one. *>
+	sz              steps;
+	sz              budget;
 }
 
 // --- Token access -----------------------------------------------------------
@@ -110,15 +120,67 @@ fn bool Parser.expect(&self, TokenType t, String what)
 fn void Parser.error(&self, String msg)
 {
 	self.errors.push({ .tok = self.pos, .msg = msg });
+	self.step();
 }
 
 <*
- Advance past the next `;`, or stop (without consuming) at a `}` at or
- below the current brace depth. Shared scan behind `sync_stmt` below
- (ERROR_STMT) and `parse_decl.c3`'s `sync_member` (ERROR_DECL) -- same
- recovery, different error node kind.
+ The last line of defence for "parsing always returns". Every loop here stops
+ when it does not advance; should one ever miss that, or a production re-parse
+ without bound, the step count passes a limit linear in the token count and
+ the cursor jumps to the end, which ends every loop.
 *>
-fn void Parser.sync_to_own_level(&self)
+fn void Parser.step(&self) @inline
+{
+	if (++self.steps > self.budget) self.over_budget();
+}
+
+fn void Parser.over_budget(&self) @noinline
+{
+	if (!self.budget)
+	{
+		self.budget = STEPS_FLOOR + STEPS_PER_TOKEN * self.toks.len();
+		return;
+	}
+	if (self.steps == self.budget + 1) self.errors.push({ .tok = self.pos, .msg = GAVE_UP });
+	self.pos = (uint)self.toks.len();
+}
+
+<*
+ How many levels below `MAX_DEPTH` recovery stops parsing the blocks it
+ skips over and only counts their braces.
+*>
+const uint RECOVERY_HEADROOM = 8;
+
+<*
+ Recovery has reached a `{`: parse the block it opens into `found`, so that
+ its statements stay in the tree. One diagnostic per recovery event, so what
+ goes wrong inside the block is not reported.
+
+ @return "false when nested too deeply to parse it; the cursor has not moved"
+*>
+fn bool Parser.recover_block(&self, List{NodeId}* found)
+{
+	if (self.depth + RECOVERY_HEADROOM >= MAX_DEPTH) return false;
+	sz errors = self.errors.len();
+	bool saved = self.no_init_list;
+	self.no_init_list = false;
+	found.push(parse_block(self));
+	self.no_init_list = saved;
+	while (self.errors.len() > errors && (*self.errors)[self.errors.len() - 1].msg != GAVE_UP)
+	{
+		self.errors.remove_last();
+	}
+	return true;
+}
+
+<*
+ Advance past the next `;` or braced block, or stop (without consuming) at a
+ `}` at or below the current brace depth. Blocks passed on the way are parsed
+ into `found`. Shared scan behind `sync_stmt` below (ERROR_STMT) and
+ `parse_decl.c3`'s `sync_member` (ERROR_DECL) -- same recovery, different
+ error node kind.
+*>
+fn void Parser.sync_to_own_level(&self, List{NodeId}* found)
 {
 	int depth = 0;
 	while (!self.at_end())
@@ -126,6 +188,12 @@ fn void Parser.sync_to_own_level(&self)
 		switch (self.peek_type())
 		{
 			case LBRACE:
+				if (!depth && self.recover_block(found))
+				{
+					// A block ends a statement, with or without a ';'.
+					self.match(EOS);
+					return;
+				}
 				depth++;
 			case RBRACE:
 				// A closing brace at our own level ends the statement; leave
@@ -146,14 +214,83 @@ fn void Parser.sync_to_own_level(&self)
 }
 
 <*
- Skip to just past the next `;`, or to a `}` at or below the current brace
- depth, and return an ERROR_STMT node spanning everything skipped.
+ Skip to just past the next `;` or block, or to a `}` at or below the current
+ brace depth, and return an ERROR_STMT node spanning everything skipped.
 *>
 fn NodeId Parser.sync_stmt(&self)
 {
 	uint first = self.pos;
-	self.sync_to_own_level();
-	return self.error_node(ERROR_STMT, first);
+	List{NodeId} found;
+	found.tinit();
+	self.sync_to_own_level(&found);
+	return self.recovery_node(ERROR_STMT, first, &found);
+}
+
+<* An ERROR_DECL / ERROR_STMT from `first` to the cursor, holding `found`. *>
+fn NodeId Parser.recovery_node(&self, NodeKind kind, uint first, List{NodeId}* found)
+{
+	NodeId id = self.error_node(kind, first);
+	// A found block was consumed, so there is a node to hold it.
+	if (found.len()) self.set_children(id, found.to_tarray());
+	return id;
+}
+
+<* Give the error node `id` the child list `kids` and widen its span over them. *>
+fn void Parser.set_children(&self, NodeId id, NodeId[] kids)
+{
+	NodeId[<2>] range = self.ast.add_children(kids);
+	Node* n = self.ast.node(id);
+	n.lhs = range[0];
+	n.rhs = range[1];
+	uint[<2>] span = self.widen_to_children(n.first_tok, n.last_tok, n.kind, n.lhs, n.rhs);
+	n.first_tok = span[0];
+	n.last_tok = span[1];
+	n.tok = span[0];
+}
+
+<*
+ Called where a production that began at token `first`, when the arena held
+ `mark` nodes, has returned `id`. If it failed, whatever it had finished
+ before the error has no parent: that becomes a child of its error node,
+ which then spans the whole broken construct.
+
+ @return "`id`, or the error node made for a failure that consumed nothing past its last finished part"
+*>
+fn NodeId Parser.adopt(&self, NodeId id, NodeKind kind, NodeId mark, uint first) @inline
+{
+	if (id != NONE && !self.ast.kind(id).is_error()) return id;
+	return self.adopt_into_error(id, kind, mark, first);
+}
+
+fn NodeId Parser.adopt_into_error(&self, NodeId id, NodeKind kind, NodeId mark, uint first)
+{
+	if (id == NONE) id = self.error_node(kind, first);
+	if (id == NONE) return NONE;
+	if (first < self.ast.node(id).first_tok)
+	{
+		Node* n = self.ast.node(id);
+		n.first_tok = n.tok = first;
+	}
+	if (self.ast.len() == mark) return id;
+	bool[] owned = mem::temp_array(bool, self.ast.len() - mark);
+	for (NodeId i = mark; i < self.ast.len(); i++)
+	{
+		foreach (kid : child_ids(self.ast, i)) if (kid >= mark) owned[kid - mark] = true;
+	}
+	List{NodeId} kids;
+	kids.tinit();
+	foreach (kid : self.ast.children(id)) kids.push(kid);
+	sz had = kids.len();
+	for (NodeId i = mark; i < self.ast.len(); i++)
+	{
+		if (i == id || owned[i - mark]) continue;
+		// In source order, so that the list is a valid one.
+		sz at = kids.len();
+		while (at > 0 && self.ast.node(kids[at - 1]).first_tok > self.ast.node(i).first_tok) at--;
+		kids.insert_at(at, i);
+	}
+	if (kids.len() > had) self.set_children(id, kids.to_tarray());
+	return id;
 }
 
 <* True for tokens that can begin a top-level declaration. *>
@@ -194,42 +331,75 @@ fn bool starts_decl(TokenType t)
 fn NodeId Parser.sync_decl(&self)
 {
 	uint first = self.pos;
+	List{NodeId} found;
+	found.tinit();
 	int depth = 0;
 	// Always consume at least one token, or a non-decl token at depth 0 loops.
-	self.advance();
+	if (!self.at(LBRACE)) self.advance();
 	while (!self.at_end())
 	{
 		switch (self.peek_type())
 		{
 			case LBRACE:
+				if (!depth && self.recover_block(&found)) continue;
 				depth++;
 			case RBRACE:
 				if (depth > 0) depth--;
 			default:
-				if (depth == 0 && starts_decl(self.peek_type()))
+				if (depth == 0 && self.pos > first && starts_decl(self.peek_type()))
 				{
-					return self.error_node(ERROR_DECL, first);
+					return self.recovery_node(ERROR_DECL, first, &found);
 				}
 		}
 		self.advance();
 	}
-	return self.error_node(ERROR_DECL, first);
+	return self.recovery_node(ERROR_DECL, first, &found);
 }
 
 <*
- An error node spanning `first` through the token before the cursor.
- Spans stay valid even for recovery nodes, so span nesting holds on
- malformed files too.
+ An error node spanning `first` through the token before the cursor, or NONE
+ when nothing from `first` on has been consumed. A node must cover tokens of
+ its own: one that claimed the unconsumed token would overlap whichever
+ sibling consumes it. The recorded ParseError still marks the place.
 *>
 fn NodeId Parser.error_node(&self, NodeKind kind, uint first)
 {
-	uint last = self.pos > first ? self.pos - 1 : first;
-	return self.ast.add(kind, first, first, last);
+	if (self.pos <= first) return NONE;
+	return self.ast.add(kind, first, first, self.pos - 1);
+}
+
+<* `tok`, or the last token when `tok` lies past the end of the file. *>
+fn uint Parser.clamp(&self, uint tok) @inline
+{
+	sz len = self.toks.len();
+	if ((sz)tok < len) return tok;
+	return len > 0 ? (uint)len - 1 : 0;
+}
+
+<*
+ For constructs that are skipped token by token (the body of `asm`, say):
+ report it when the tokens from `first` to the cursor do not pair up their
+ brackets, so that skipping never accepts broken input silently.
+*>
+fn void Parser.require_balanced(&self, uint first)
+{
+	int depth = 0;
+	for (uint i = first; i < self.pos && depth >= 0; i++)
+	{
+		switch (self.toks.type_at(i))
+		{
+			case LPAREN: case LBRACKET: case LBRACE: case LVEC: depth++;
+			case RPAREN: case RBRACKET: case RBRACE: case RVEC: depth--;
+			default: break;
+		}
+	}
+	if (depth != 0) self.error("unbalanced brackets");
 }
 
 <* Guard deep nesting. Callers that get false must recover, not recurse. *>
 fn bool Parser.enter(&self)
 {
+	self.step();
 	if (self.depth >= MAX_DEPTH)
 	{
 		self.error("expression or statement nests too deeply");
@@ -244,7 +414,7 @@ fn void Parser.leave(&self) @inline => self.depth--;
 <*
  Close a node that began at `first`: its span runs from `first` to the
  last consumed token, widened on BOTH ends if needed to cover every
- child's span.
+ child's span. NONE when that covers no consumed token at all.
 
  The widening matters on a path that records an error without consuming a
  token: `self.pos` has not moved past the token a child's span already
@@ -258,9 +428,16 @@ fn void Parser.leave(&self) @inline => self.depth--;
 fn NodeId Parser.finish(&self, NodeKind kind, uint tok, uint first,
                         NodeId lhs = NONE, NodeId rhs = NONE)
 {
-	uint last = self.pos > first ? self.pos - 1 : first;
-	uint[<2>] span = self.widen_to_children(first, last, kind, lhs, rhs);
-	return self.ast.add(kind, tok, span[0], span[1], lhs, rhs);
+	uint start = self.clamp(first);
+	uint last = self.pos > start ? self.pos - 1 : start;
+	uint[<2>] span = self.widen_to_children(start, last, kind, lhs, rhs);
+	// Nothing consumed and no child with tokens: there is nothing here, for
+	// the reason given at `error_node`.
+	if (self.pos <= first && span[0] == start && span[1] == start) return NONE;
+	// `tok` must lie in the span even where a caller passes a token that is
+	// missing from the input.
+	uint at = tok < span[0] ? span[0] : tok > span[1] ? span[1] : tok;
+	return self.ast.add(kind, at, span[0], span[1], lhs, rhs);
 }
 
 <*
@@ -320,11 +497,17 @@ fn NodeId[] Parser.collect_decls(&self)
 	while (!self.at_end())
 	{
 		uint before = self.pos;
+		NodeId mark = (NodeId)self.ast.len();
 		NodeId d = parse_decl(self);
-		out.push(d);
+		d = self.adopt(d, ERROR_DECL, mark, before);
 		// A lane that returns without consuming would spin forever; the
 		// parser must always make progress.
-		if (self.pos == before) self.advance();
+		if (self.pos == before)
+		{
+			self.advance();
+			if (d == NONE) d = self.error_node(ERROR_DECL, before);
+		}
+		if (d != NONE) out.push(d);
 	}
 	return out.to_tarray();
 }

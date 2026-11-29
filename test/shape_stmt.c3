@@ -2,6 +2,7 @@ module c3::parser::shape_stmt @test;
 
 import c3::parser;
 import c3::parser::invariants;
+import std::collections::list;
 
 fn void if_and_while_shapes()
 {
@@ -28,8 +29,8 @@ fn void try_unwrap_declarations_and_compile_time_type_comparisons()
 	defer r.free();
 	assert(!r.has_errors(), "typed try unwrap declarations and type comparisons parse in conditions: %s", r.errors.len() ? r.errors[0].msg : "none");
 	bool declared = false;
-	for (NodeId i = 1; i < r.ast.len(); i++) if (r.ast.kind(i) == VAR_DECL && r.ast.kind(r.ast.node(i).rhs) == TRY_EXPR) declared = true;
-	assert(declared, "try unwrap declaration is represented as a typed local with TRY_EXPR initializer");
+	for (NodeId i = 1; i < r.ast.len(); i++) if (r.ast.kind(i) == TRY_EXPR && r.ast.kind(r.ast.node(i).lhs) == VAR_DECL) declared = true;
+	assert(declared, "try unwrap declaration is represented as a TRY_EXPR around a typed local");
 }
 
 fn void for_and_foreach_shapes()
@@ -266,5 +267,285 @@ fn void unterminated_compile_time_bodies_keep_eof_spans_valid()
 		assert(r.has_errors(), "missing terminators are reported");
 		Report rep = invariants::check(&r);
 		assert(rep.edges_valid && rep.spans_nest, "EOF recovery keeps statement spans valid: %s", rep.detail);
+	}
+}
+
+<* Parse and require a clean tree: every node once, siblings disjoint and in order. *>
+macro ParseResult parse_tree(String src) @local
+{
+	ParseResult r = parser::parse(mem, src);
+	assert(!r.has_errors(), "%s: %s", src, r.errors.len() ? r.errors[0].msg : "lex");
+	Report rep = invariants::check(&r);
+	assert(rep.shape_ok(), "%s: %s", src, rep.detail);
+	return r;
+}
+
+<* The ids of every node of `kind`, in creation order. *>
+macro NodeId[] of_kind(ParseResult* r, parser::NodeKind kind) @local
+{
+	List{NodeId} out;
+	out.tinit();
+	for (NodeId i = 1; i < r.ast.len(); i++) if (r.ast.kind(i) == kind) out.push(i);
+	return out.to_tarray();
+}
+
+macro String text_of(ParseResult* r, uint tok) @local => r.toks.text_at(tok);
+
+fn void every_declarator_is_a_statement()
+{
+	String[*] storage = { "", "static ", "tlocal " };
+	foreach (prefix : storage)
+	{
+		ParseResult r = parse_tree(string::tformat("fn void f() { %sint a = 1, b, c = 3; }", prefix));
+		defer r.free();
+		NodeId body = r.ast.node(r.ast.children(r.ast.root)[0]).rhs;
+		NodeId[] stmts = r.ast.children(body);
+		assert(stmts.len == 3, "three VAR_DECL statements, got %d", stmts.len);
+		assert(r.ast.kind(r.ast.node(stmts[0]).lhs) == TYPE_BASE, "the first declarator carries the type");
+		assert(r.ast.node(stmts[1]).lhs == parser::NONE && r.ast.node(stmts[2]).lhs == parser::NONE,
+			"later declarators have none");
+		assert(text_of(&r, r.ast.node(stmts[1]).first_tok) == "b", "and start at their name");
+		assert(r.ast.node(stmts[2]).rhs != parser::NONE, "each keeps its initializer");
+		assert(text_of(&r, r.ast.node(stmts[2]).last_tok) == ";", "the last one ends with the ';'");
+	}
+	// A declaration that is a statement on its own still holds every declarator.
+	ParseResult r = parse_tree("fn void f() { defer int a, b; }");
+	defer r.free();
+	NodeId defer_id = of_kind(&r, DEFER)[0];
+	assert(r.ast.children(r.ast.node(defer_id).lhs).len == 2, "both sit in a brace-less BLOCK");
+}
+
+fn void for_clauses_and_case_ranges_keep_every_expression()
+{
+	ParseResult r = parse_tree(
+		"fn void f() { for (int i = 0, j = 1; i < 2; i++, j++, k++) {} $for var $a = 0, $b = 1; $a; $a++, $b++: $endfor switch (b) { case 1..3: break; default: break; } }");
+	defer r.free();
+	assert(of_kind(&r, POSTFIX).len == 5, "all five increments are in the tree");
+	NodeId inc = r.ast.children(of_kind(&r, FOR)[0])[2];
+	assert(r.ast.kind(inc) == BINARY && text_of(&r, r.ast.node(inc).tok) == ",", "increments form a comma BINARY");
+	NodeId ct_init = r.ast.children(of_kind(&r, CT_FOR)[0])[0];
+	assert(r.ast.kind(ct_init) == BINARY, "as do $for clauses");
+	NodeId label = r.ast.node(of_kind(&r, CASE)[0]).lhs;
+	assert(r.ast.kind(label) == RANGE && text_of(&r, r.ast.node(label).tok) == "..", "case range is a RANGE");
+}
+
+fn void a_case_label_is_an_expression()
+{
+	ParseResult r = parse_tree("fn void f() { switch (x) { case Foo.A: break; case Bar.B..Bar.C: break; case int: break; } }");
+	r.free();
+}
+
+fn void try_wraps_its_binding()
+{
+	String[*] sources = { "if (try int v = g()) {}", "if (try v = g()) {}", "if (catch e = g()) {}", "while (try String s = n()) {}" };
+	foreach (source : sources)
+	{
+		ParseResult r = parse_tree(string::tformat("fn void f() { %s }", source));
+		defer r.free();
+		NodeId[] unwraps = of_kind(&r, source.contains("catch") ? parser::NodeKind.CATCH_EXPR : parser::NodeKind.TRY_EXPR);
+		assert(unwraps.len == 1, "%s: one unwrap", source);
+		NodeId binding = r.ast.node(unwraps[0]).lhs;
+		assert(r.ast.kind(binding) == VAR_DECL && r.ast.node(binding).rhs != parser::NONE,
+			"%s: the unwrap wraps a VAR_DECL with the value", source);
+	}
+	// A type that turns out not to declare anything starts an ordinary expression.
+	ParseResult r = parse_tree("fn void f() { if (try Foo.bar()) {} if (try int::max) {} }");
+	r.free();
+}
+
+fn void labels_attributes_and_underlying_types_leave_no_orphans()
+{
+	ParseResult a = parse_tree("fn void f() { var x @align(16) = 1; if L: (x) {} while M: (x) {} for N: (;;) {} switch O: (x) {} foreach P: (v : x) {} do Q: {}; }");
+	a.free();
+	ParseResult r = parse_tree("enum Ee (Iface) : int @private { A } constdef Cc : inline short { B }");
+	r.free();
+	ParseResult e = parse_tree("enum Ee : int { A }");
+	defer e.free();
+	NodeId[] kids = e.ast.children(of_kind(&e, ENUM_DECL)[0]);
+	assert(e.ast.kind(kids[0]) == TYPE_BASE, "the underlying type is the enum's child");
+}
+
+<* The number of nodes of `kind` that a walk from the root reaches. *>
+macro int reachable(ParseResult* r, parser::NodeKind kind) @local
+{
+	int n = 0;
+	List{NodeId} todo;
+	todo.tinit();
+	todo.push(r.ast.root);
+	while (todo.len())
+	{
+		NodeId id = todo.pop()!!;
+		if (r.ast.kind(id) == kind) n++;
+		foreach (kid : parser::child_ids(&r.ast, id)) todo.push(kid);
+	}
+	return n;
+}
+
+fn void a_broken_function_header_keeps_its_body()
+{
+	ParseResult r = parser::parse(mem, "module t;\nfn void main() x { main(); }\n{ main(); }\n");
+	defer r.free();
+	assert(r.has_errors(), "reported");
+	Report rep = invariants::check(&r);
+	assert(rep.shape_ok(), "%s", rep.detail);
+	assert(reachable(&r, CALL) == 2, "both calls stay in the tree, got %d", reachable(&r, CALL));
+	NodeId fn_decl = r.ast.children(r.ast.root)[1];
+	assert(r.ast.kind(fn_decl) == FN_DECL && r.ast.kind(r.ast.node(fn_decl).rhs) == BLOCK,
+		"the function keeps its body");
+}
+
+fn void error_nodes_keep_what_was_parsed()
+{
+	String[*] sources = {
+		"{ x = 1; }", "fn void f() { int a = g() h(); }", "fn void f() { return g() }",
+		"fn void f() { x = g() { y = 2; } }", "struct Sx { int a b; struct { x = 1; } }",
+		"garbage here { x = 1; } fn void g() {}", "fn void f() { var = { x = 1; } }",
+	};
+	foreach (source : sources)
+	{
+		ParseResult r = parser::parse(mem, source);
+		defer r.free();
+		assert(r.has_errors(), "%s: reported", source);
+		Report rep = invariants::check(&r);
+		assert(rep.shape_ok(), "%s: %s", source, rep.detail);
+	}
+	ParseResult r = parser::parse(mem, "{ x = 1; if (a) { y(); } }");
+	defer r.free();
+	assert(reachable(&r, ASSIGN) == 1 && reachable(&r, CALL) == 1, "a stray block keeps its statements");
+	assert(r.errors.len() == 1, "one diagnostic for one recovery, got %d", r.errors.len());
+	ParseResult partial = parser::parse(mem, "fn void f() { int a = g() h(); }");
+	defer partial.free();
+	assert(reachable(&partial, CALL) >= 1, "the initializer parsed before the error stays in the tree");
+}
+
+fn void ct_switch_reads_type_properties()
+{
+	ParseResult r = parse_tree("fn void f() { $switch int[]::size: $case 4: int x; $default: $endswitch $switch Foo*::kind: $case int*: $case Foo[2]: $case char[<2>]::size: $endswitch $switch char[<2>]::size: $endswitch $switch $Typeof(x)[]::kind: $endswitch }");
+	defer r.free();
+	assert(of_kind(&r, CT_SWITCH).len == 4, "four switches");
+	assert(r.ast.kind(r.ast.children(of_kind(&r, CT_SWITCH)[0])[0]) == MEMBER_ACCESS, "the subject is the property");
+}
+
+fn void skipped_token_runs_report_unbalanced_brackets()
+{
+	String[*] sources = { "$assert(a; ", "$echo a); ", "int x @align((1) ; ", "asm(\"nop\" [ ); " };
+	foreach (source : sources)
+	{
+		ParseResult r = parser::parse(mem, string::tformat("fn void f() { %s}", source));
+		defer r.free();
+		assert(r.has_errors(), "%s: reported", source);
+		Report rep = invariants::check(&r);
+		assert(rep.shape_ok(), "%s: %s", source, rep.detail);
+	}
+}
+
+fn void asm_string_takes_attributes()
+{
+	ParseResult r = parse_tree("fn void f() { asm(\"nop\") @align; asm(\"nop\") @pure @align; asm @pure { nop; } }");
+	defer r.free();
+	assert(of_kind(&r, ASM_BLOCK).len == 3, "three asm statements");
+}
+
+fn void every_ct_for_initializer_may_declare()
+{
+	ParseResult r = parse_tree("fn void f() { $for var $i = 0, var $j = 9, int $k = 1, $i = 2; $i < 2; $i++: $endfor }");
+	defer r.free();
+	assert(of_kind(&r, VAR_DECL).len == 3, "three declarations");
+}
+
+fn void foreach_variables_take_any_type()
+{
+	ParseResult r = parse_tree("fn void f() { foreach (t::Foo f : x) {} foreach (a::b::Foo* i, std::List{int} &v : x) {} foreach ($Type e : x) {} foreach ($Typeof(x) e : x) {} foreach (i, v : x) {} }");
+	defer r.free();
+	NodeId[] loops = of_kind(&r, FOREACH);
+	assert(loops.len == 5, "five loops");
+	NodeId variable = r.ast.children(loops[0])[2];
+	assert(r.ast.kind(r.ast.node(variable).lhs) == TYPE_NAME, "the qualified type belongs to the variable");
+}
+
+fn void try_bindings_chain_with_and()
+{
+	ParseResult r = parse_tree("fn void f() { if (try int b = g() && try int c = g()) {} }");
+	defer r.free();
+	assert(of_kind(&r, TRY_EXPR).len == 2, "two unwraps");
+	NodeId[] chain = of_kind(&r, BINARY);
+	assert(chain.len == 1 && text_of(&r, r.ast.node(chain[0]).tok) == "&&", "joined by one &&");
+	assert(r.ast.kind(r.ast.node(chain[0]).lhs) == TRY_EXPR && r.ast.kind(r.ast.node(chain[0]).rhs) == TRY_EXPR,
+		"which holds both");
+	String[*] sources = {
+		"if (try b = g() && b > 0 && try c = g(b) && c) {}", "if (try a && try int c = g()) {}",
+		"while (try String s = n() && s.len > 0) {}", "if (x, try a = g() && try b = h()) {}",
+		"if (try g() && try h()) {}", "if (catch e = g()) {}", "if (try a = g() || b) {}",
+	};
+	foreach (source : sources)
+	{
+		ParseResult each = parse_tree(string::tformat("fn void f() { %s }", source));
+		each.free();
+	}
+}
+
+fn void try_binds_a_variable_of_a_compile_time_type()
+{
+	String[*] types = { "$Type", "$Type*", "$Type[]", "$Type[2]" };
+	parser::NodeKind[*] kinds = { TYPE_INFERRED, TYPE_PTR, TYPE_SLICE, TYPE_ARRAY };
+	foreach (i, type : types)
+	{
+		ParseResult r = parse_tree(string::tformat("macro m($Type) { if (try %s x = g()) {} }", type));
+		defer r.free();
+		NodeId binding = r.ast.node(of_kind(&r, TRY_EXPR)[0]).lhs;
+		assert(r.ast.kind(binding) == VAR_DECL, "%s: the unwrap wraps a VAR_DECL", type);
+		assert(r.ast.kind(r.ast.node(binding).lhs) == kinds[i], "%s: with that type", type);
+	}
+	String[*] sources = {
+		"if (try $Type a = g() && try $Type b = h()) {}", "while (try $Type x = g()) {}",
+		"if (a, try $Type x = g()) {}", "if (catch $Type f = h()) {}", "if (try $Type::size > 0) {}",
+	};
+	foreach (source : sources)
+	{
+		ParseResult r = parse_tree(string::tformat("macro m($Type) { %s }", source));
+		r.free();
+	}
+}
+
+fn void an_unfinished_ct_switch_ends_at_the_enclosing_brace()
+{
+	String[*] switches = { "$switch x: $case 1: a();", "$switch x: $default:", "$switch x: $case 1:", "$switch x:" };
+	foreach (unfinished : switches)
+	{
+		ParseResult r = parser::parse(mem, string::tformat("module t; fn void f() { %s } fn void g() {}", unfinished));
+		defer r.free();
+		assert(r.errors.len() == 1, "%s: only the missing $endswitch is reported, got %d errors",
+			unfinished, r.errors.len());
+		assert(r.errors[0].msg == "expected $endswitch", "%s: %s", unfinished, r.errors[0].msg);
+		Report rep = invariants::check(&r);
+		assert(rep.shape_ok(), "%s: %s", unfinished, rep.detail);
+		NodeId[] decls = r.ast.children(r.ast.root);
+		assert(decls.len == 3, "%s: module, f and g are top-level, got %d", unfinished, decls.len);
+		assert(r.ast.kind(decls[1]) == FN_DECL && r.ast.kind(decls[2]) == FN_DECL, "%s: both functions", unfinished);
+		assert(of_kind(&r, ERROR_STMT).len == 0, "%s: the brace is not swallowed as a statement", unfinished);
+	}
+}
+
+fn void an_asm_block_takes_several_attributes()
+{
+	ParseResult r = parse_tree("fn void f() { asm @pure @align { nop; } asm @align @pure { nop; } } fn void g() {}");
+	defer r.free();
+	assert(of_kind(&r, ASM_BLOCK).len == 2, "two asm blocks");
+	assert(r.ast.children(r.ast.root).len == 2, "f and g");
+}
+
+fn void asm_without_a_brace_leaves_the_enclosing_one()
+{
+	String[*] broken = { "asm @pure nop;", "asm nop; { x; }", "asm", "asm @pure" };
+	foreach (statement : broken)
+	{
+		ParseResult r = parser::parse(mem, string::tformat("fn void f() { %s } fn void g() {}", statement));
+		defer r.free();
+		assert(r.has_errors(), "%s: reported", statement);
+		Report rep = invariants::check(&r);
+		assert(rep.shape_ok(), "%s: %s", statement, rep.detail);
+		NodeId[] decls = r.ast.children(r.ast.root);
+		assert(decls.len == 2 && r.ast.kind(decls[0]) == FN_DECL && r.ast.kind(decls[1]) == FN_DECL,
+			"%s: the function still ends at its own brace, %d declarations", statement, decls.len);
 	}
 }

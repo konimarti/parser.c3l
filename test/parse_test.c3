@@ -69,3 +69,45 @@ fn void unterminated_input_does_not_hang()
 	defer r.free();
 	assert(r.ast.root != parser::NONE, "truncated input still yields a tree");
 }
+
+<* Parse `src` and require that it returns, with errors, a root and valid edges and spans. *>
+macro void assert_recovers(String src) @local
+{
+	ParseResult r = parser::parse(mem, src);
+	defer r.free();
+	assert(r.has_errors(), "broken input is reported: %s", src);
+	assert(r.ast.root != parser::NONE, "a tree is returned: %s", src);
+	Report rep = invariants::check(&r);
+	assert(rep.edges_valid && rep.spans_nest, "%s: %s", src, rep.detail);
+}
+
+fn void ct_switch_recovery_stops_at_a_closing_brace()
+{
+	assert_recovers("fn void f() { $switch x: y } }");
+	assert_recovers("fn void f() { $switch x: } }");
+	assert_recovers("fn void f() { $switch x: y }");
+	// Used to hang although c3c accepts it.
+	ParseResult r = parser::parse(mem, "module t; fn void main() { $switch int[]::size: $default: $endswitch }");
+	defer r.free();
+	assert(r.ast.root != parser::NONE, "a tree is returned");
+}
+
+fn void nothing_at_the_end_of_the_file_claims_the_last_token()
+{
+	ParseResult r = parser::parse(mem, "alias Aa = attrdef @x");
+	defer r.free();
+	ParseResult s = parser::parse(mem, "attrdef @Foo @x");
+	defer s.free();
+	Report rep = invariants::check(&r);
+	assert(rep.shape_ok(), "%s", rep.detail);
+	rep = invariants::check(&s);
+	assert(rep.shape_ok(), "%s", rep.detail);
+}
+
+fn void unclosed_typeof_parenthesis_ends()
+{
+	assert_recovers("fn void f() { $Typeof(");
+	assert_recovers("fn void f() { $typefrom(");
+	assert_recovers("fn void f() { $Typeof(a(b)");
+	assert_recovers("fn void f() { $typefrom((x");
+}

@@ -546,3 +546,70 @@ fn void test_ct_embed() @test
 		assert(r.ast.node(kids[2]).kind == INT_LIT, "second arg is the length");
 	}
 }
+
+<* A node over a parenthesized operand covers the parentheses. *>
+fn void parenthesized_operands_stay_inside_their_parent() @test
+{
+	String[*] sources = {
+		"a = (a + 2) * 3", "(x).y = 1", "(f)(x)", "(a)[0] = 1", "(a)[1..2] = b", "(a)++", "((a) + 1) * 2",
+		"(a) ? b : c", "(a) ?: (b)", "x = (a)!!", "x = (a) ?? (b) + 1", "f((a) + 1, (b))", "(a) = (b)",
+		"x = {[(1)..(2)] = 3}", "(Foo){(1)}.bar((2)).baz", "x = $defined((a) + 1, int y = (2))",
+	};
+	foreach (source : sources)
+	{
+		ParseResult r = parse_snippet(source);
+		defer r.free();
+		assert(!r.has_errors(), "%s: %s", source, r.errors.len() ? r.errors[0].msg : "lex");
+		Report rep = invariants::check(&r);
+		assert(rep.brackets_balanced && rep.spans_nest, "%s: %s", source, rep.detail);
+	}
+	// Statement heads and conditions build their comma lists the same way.
+	String[*] statements = {
+		"if ((a), (b)) {}", "for ((a) = 0, (b) = 1; (a) < (b); (a)++) {}",
+		"$switch x: $case (1)..(2): $endswitch",
+	};
+	foreach (statement : statements)
+	{
+		ParseResult r = parser::parse(mem, string::tformat("fn void f() { %s }", statement));
+		defer r.free();
+		assert(!r.has_errors(), "%s: %s", statement, r.errors.len() ? r.errors[0].msg : "lex");
+		Report rep = invariants::check(&r);
+		assert(rep.brackets_balanced && rep.spans_nest, "%s: %s", statement, rep.detail);
+	}
+	// The grouped node itself keeps its own, tight span.
+	ParseResult r = parse_snippet("(a + 2) * 3");
+	defer r.free();
+	NodeId product = get_expr(&r);
+	Node* sum = r.ast.node(r.ast.node(product).lhs);
+	assert(r.toks.text_at(r.ast.node(product).first_tok) == "(", "the product starts at '('");
+	assert(r.toks.text_at(sum.first_tok) == "a", "the sum starts at 'a'");
+}
+
+fn void eval_names_a_designator() @test
+{
+	String[*] sources = {
+		"Sx s = { .$eval(\"bar\") = 1 }", "s = { .a.$eval(\"b\") = 1, .$eval(\"c\")[0] = 2, .$eval(\"d\") }",
+		"f(.$eval(\"bar\") = 1)",
+	};
+	foreach (source : sources)
+	{
+		ParseResult r = parser::parse(mem, string::tformat("fn void test() { %s; }", source));
+		defer r.free();
+		assert(!r.has_errors(), "%s: %s", source, r.errors.len() ? r.errors[0].msg : "lex");
+		Report rep = invariants::check(&r);
+		assert(rep.shape_ok(), "%s: %s", source, rep.detail);
+	}
+}
+
+fn void eval_names_a_named_argument() @test
+{
+	ParseResult r = parse_snippet("g($eval(\"arg\"): 1, $eval(\"x\"), $eval(\"y\") + 1, a ? $eval(\"z\") : 2)");
+	defer r.free();
+	assert(!r.has_errors(), "%s", r.errors.len() ? r.errors[0].msg : "lex");
+	Report rep = invariants::check(&r);
+	assert(rep.shape_ok(), "%s", rep.detail);
+	NodeId[] args = r.ast.children(get_expr(&r));
+	assert(r.ast.kind(args[1]) == ARG, "the first argument is named");
+	assert(r.ast.kind(r.ast.node(args[1]).lhs) == CALL, "its name is the $eval");
+	assert(r.ast.kind(args[2]) != ARG && r.ast.kind(args[3]) == BINARY, "the others are plain expressions");
+}

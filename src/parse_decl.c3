@@ -22,9 +22,6 @@
    - `$exec(...)` top-level directives are not parsed (no dedicated NodeKind
      exists for them, and grammar.y itself marks the construct "to fix").
      They fall through to `sync_decl`'s recovery.
-   - `@simd` immediately after a vector type suffix is left in the token
-     stream for the caller's own `opt_attributes` to pick up, rather than
-     attached to the `TYPE_VEC` node, which has no spare slot for it.
 *>
 module c3::parser;
 
@@ -153,8 +150,10 @@ fn NodeId parse_module_path(Parser* p) @local
 fn NodeId sync_member(Parser* p) @local
 {
 	uint first = p.pos;
-	p.sync_to_own_level();
-	return p.error_node(ERROR_DECL, first);
+	List{NodeId} found;
+	found.tinit();
+	p.sync_to_own_level(&found);
+	return p.recovery_node(ERROR_DECL, first, &found);
 }
 
 <*
@@ -478,8 +477,14 @@ fn void collect_params(Parser* p, List{NodeId}* out, bool stop_at_eos) @local
 	while (!p.at(RPAREN) && !p.at_end() && !(stop_at_eos && p.at(EOS)))
 	{
 		uint before = p.pos;
-		out.push(parse_param(p));
-		if (p.pos == before) p.advance();
+		NodeId param = parse_param(p);
+		if (param != NONE) out.push(param);
+		if (p.pos == before)
+		{
+			// Never skip a token without saying so.
+			p.error("expected a parameter");
+			p.advance();
+		}
 		if (!p.match(COMMA)) break;
 	}
 }
@@ -664,8 +669,20 @@ fn NodeId parse_func_or_macro_body(Parser* p) @local
 		return value;
 	}
 	if (p.at(LBRACE)) return parse_block(p);
-	p.match(EOS);
-	return NONE;
+	if (p.match(EOS)) return NONE;
+	// Something is wrong with the header. If a block follows before anything
+	// that ends the declaration, it is the body.
+	uint ahead = 0;
+	while (true)
+	{
+		TokenType t = p.peek_type(ahead);
+		if (t == LBRACE) break;
+		if (t == EOF || t == EOS || t == RBRACE || starts_decl(t)) return NONE;
+		ahead++;
+	}
+	p.error("expected a function body or ';'");
+	p.pos += ahead;
+	return parse_block(p);
 }
 
 fn NodeId build_signature(Parser* p, uint tok, uint first, FuncHeader h, NodeId[] params, NodeId[] attrs) @local
@@ -794,7 +811,7 @@ fn NodeId[] parse_struct_body(Parser* p) @local
 	{
 		uint before = p.pos;
 		NodeId[] produced = parse_struct_member(p);
-		foreach (n : produced) out.push(n);
+		foreach (n : produced) if (n != NONE) out.push(n);
 		if (p.pos == before) p.advance();
 	}
 	p.expect(RBRACE, "expected '}'");
@@ -858,14 +875,19 @@ fn NodeId[] parse_struct_member(Parser* p) @local
 		return out.to_tarray();
 	}
 
+	NodeId mark = (NodeId)p.ast.len();
 	p.match(INLINE);
 	NodeId type = parse_type(p);
+	uint member_first = first;
 	while (true)
 	{
 		uint name_tok = p.pos;
 		if (!p.expect(IDENT, "expected a member name"))
 		{
-			out.push(sync_member(p));
+			NodeId broken = sync_member(p);
+			// Before the first member, the type has nowhere else to go.
+			if (!out.len()) broken = p.adopt(broken, ERROR_DECL, mark, first);
+			out.push(broken);
 			return out.to_tarray();
 		}
 		NodeId[] attrs = parse_attributes(p);
@@ -874,10 +896,16 @@ fn NodeId[] parse_struct_member(Parser* p) @local
 		kids.push(type);
 		foreach (a : attrs) kids.push(a);
 		NodeId[<2>] range = p.ast.add_children(kids.to_tarray());
-		out.push(p.finish(MEMBER, name_tok, first, range[0], range[1]));
-		if (!p.match(COMMA)) break;
+		bool more = p.at(COMMA);
+		// The last member ends with the ';', like a declaration statement.
+		if (!more) p.expect(EOS, "expected ';'");
+		out.push(p.finish(MEMBER, name_tok, member_first, range[0], range[1]));
+		if (!more) break;
+		p.advance();
+		// The ',' belongs to neither member; only the first has the type.
+		type = NONE;
+		member_first = p.pos;
 	}
-	p.expect(EOS, "expected ';'");
 	return out.to_tarray();
 }
 
@@ -913,7 +941,9 @@ fn NodeId[] parse_bitstruct_body(Parser* p) @local
 	while (!p.at(RBRACE) && !p.at_end())
 	{
 		uint before = p.pos;
-		out.push(parse_bitstruct_field(p));
+		NodeId mark = (NodeId)p.ast.len();
+		NodeId field = p.adopt(parse_bitstruct_field(p), ERROR_DECL, mark, before);
+		if (field != NONE) out.push(field);
 		if (p.pos == before) p.advance();
 	}
 	p.expect(RBRACE, "expected '}'");
@@ -1042,13 +1072,14 @@ fn NodeId parse_enum_like(Parser* p, TokenType keyword) @local
 	NodeId[] interfaces = parse_interface_impl_list(p);
 
 	NodeId[] params = {};
+	NodeId underlying = NONE;
 	if (p.match(COLON))
 	{
 		if (!p.at(LPAREN))
 		{
 			p.match(INLINE);
 			p.match(CONST);
-			parse_type_no_generic(p); // underlying type: not retained, no slot (rare to need it)
+			underlying = parse_type_no_generic(p);
 		}
 		if (keyword == ENUM) params = parse_enum_params(p);
 	}
@@ -1057,6 +1088,7 @@ fn NodeId parse_enum_like(Parser* p, TokenType keyword) @local
 	List{NodeId} kids;
 	kids.tinit();
 	foreach (i : interfaces) kids.push(i);
+	if (underlying != NONE) kids.push(underlying);
 	foreach (a : attrs) kids.push(a);
 	foreach (prm : params) kids.push(prm);
 
@@ -1069,7 +1101,8 @@ fn NodeId parse_enum_like(Parser* p, TokenType keyword) @local
 	while (!p.at(RBRACE) && !p.at_end())
 	{
 		uint before = p.pos;
-		kids.push(parse_enum_constant(p, is_constset));
+		NodeId constant = parse_enum_constant(p, is_constset);
+		if (constant != NONE) kids.push(constant);
 		if (p.pos == before) p.advance();
 		if (!p.match(COMMA)) break;
 	}

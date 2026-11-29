@@ -6,6 +6,7 @@
 module c3::parser::shape_decl_test @test;
 
 import c3::parser;
+import c3::parser::invariants;
 import std::io;
 
 fn void module_with_generics_and_attrs()
@@ -122,12 +123,10 @@ fn void struct_with_shared_type_members_and_attrs()
 	NodeId[] members = r.ast.children(decl);
 	assert(members.len == 3, "x, y, visible: three MEMBER nodes expected, got %d", members.len);
 	foreach (m : members) assert(r.ast.node(m).kind == MEMBER, "every child must be a MEMBER");
-	// x and y share one type node (span starts at the type, not the comma).
-	NodeId shared_type = r.ast.children(members[0])[0];
-	assert(shared_type == r.ast.children(members[1])[0], "x and y must share the same type node");
-	Node* x = r.ast.node(members[0]);
-	Node* y = r.ast.node(members[1]);
-	assert(x.first_tok == y.first_tok, "x and y's spans both start at the shared type");
+	// x has the type; y takes it over and starts at its own name.
+	assert(r.ast.children(members[0])[0] != parser::NONE, "x carries the type");
+	assert(r.ast.children(members[1])[0] == parser::NONE, "y has no type node of its own");
+	assert(r.ast.node(members[0]).last_tok < r.ast.node(members[1]).first_tok, "the members do not overlap");
 	bool last_has_attr = false;
 	foreach (k : r.ast.children(members[2])) if (r.ast.kind(k) == ATTR) last_has_attr = true;
 	assert(last_has_attr, "the '@private' on visible must appear as an ATTR child");
@@ -397,4 +396,28 @@ fn void malformed_struct_member_recovers()
 	}
 	assert(saw_struct, "the struct declaration itself must still be produced");
 	assert(saw_fn, "the following top-level fn must still parse, proving the struct body stayed bounded");
+}
+
+fn void a_token_no_parameter_can_start_with_is_reported()
+{
+	ParseResult r = parser::parse(mem, "fn void main(() {}");
+	defer r.free();
+	assert(r.has_errors(), "the stray '(' is reported");
+}
+
+fn void members_sharing_a_type_do_not_share_a_node()
+{
+	ParseResult r = parser::parse(mem, "struct Sx { inline int x, y @align(4), z; bitstruct : int { int a : 0..3; } }");
+	defer r.free();
+	assert(!r.has_errors(), "parses cleanly");
+	Report rep = invariants::check(&r);
+	assert(rep.shape_ok(), "%s", rep.detail);
+	NodeId[] members = r.ast.children(r.ast.children(r.ast.root)[0]);
+	assert(r.ast.children(members[0])[0] != parser::NONE, "the first member carries the type");
+	for (int i = 1; i < 3; i++)
+	{
+		assert(r.ast.children(members[i])[0] == parser::NONE, "later members have no type of their own");
+		assert(r.ast.node(members[i]).first_tok == r.ast.node(members[i]).tok, "and start at their name");
+	}
+	assert(r.toks.text_at(r.ast.node(members[2]).last_tok) == ";", "the last member ends with the ';'");
 }
