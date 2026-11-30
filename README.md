@@ -6,18 +6,12 @@ tools that read code rather than compile it: linters, formatters, refactoring
 tools. Implemented in pure C3, depending only on
 [lexer.c3l](https://github.com/konimarti/lexer.c3l).
 
-For most production tooling today — syntax highlighting, editor integration,
-incremental re-parsing while typing — [tree-sitter-c3](https://github.com/c3lang/tree-sitter-c3)
-is the mature, battle-tested choice; it already powers `c3-lsp` and C3 support
-in Neovim and Emacs. This library fills a different gap: a
-parser in pure C3 for tools that are themselves written in C3.
-
 ## Features
 
 - **Resilient on purpose.** Parsing never fails and always returns. Malformed
   or half-typed input comes back as a tree with
   `ERROR_DECL`/`ERROR_STMT`/`ERROR_EXPR` nodes at valid positions, so a caller
-  can still analyse whatever did parse — the point, since a tool built on this
+  can still analyse whatever did parse: a tool built on this
   runs on code while it's being edited. `ERROR_DECL` and `ERROR_STMT` keep
   what was parsed inside the broken region as their children, including the
   statements of braced blocks; a function with a broken header keeps its body.
@@ -54,33 +48,6 @@ parser::walk(r.ast, r.ast.root, fn bool(ast, id, ctx) {
 	return true; // false skips this node's children
 }, null);
 ```
-
-## AST layout changes
-
-Code written against the earlier layout needs these updates (details in
-[`src/ast.c3`](src/ast.c3)):
-
-- `int a, b;` is two `VAR_DECL` statements, `int x, y;` two `MEMBER`s. Only the
-  first has a type; later ones have `NONE` there. Statements and members
-  include their `;`.
-- `try`/`catch` bindings are `TRY_EXPR`/`CATCH_EXPR` around a `VAR_DECL`
-  (before: the other way round).
-- Comma-separated `for`/`$for` clauses are a comma `BINARY`; `case a..b:` has a
-  `RANGE` label.
-- `ERROR_DECL`/`ERROR_STMT` are list-bearing: read their children with
-  `Ast.children`, not `lhs`/`rhs`.
-- Any slot can be `NONE` on broken input.
-- `enum`/`constdef`/`constset` underlying types are children of the
-  declaration.
-- A node built on a parenthesized operand, such as the `*` in `(a + 2) * 3`,
-  now starts at the `(`. The operand's own span still excludes its
-  parentheses, and they still have no node.
-- `$eval(...)` standing for a name in an initializer designator (`.$eval("x") =
-  v`) or an argument name (`.$eval("x") = v`, `$eval("x"): v`) is a `CALL`
-  node, as it already was in `obj.$eval("x")`.
-- `@simd` is part of the `TYPE_VEC` span, no longer a separate `ATTR`.
-- Attributes of a `var` declaration no longer leave unattached `ATTR` nodes in
-  the arena.
 
 ## Testing
 

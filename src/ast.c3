@@ -500,7 +500,7 @@ fn NodeId[] Ast.children(&self, NodeId id)
 {
 	Node* n = self.node(id);
 	if (!n.kind.is_list_bearing() || !n.rhs) return {};
-	return self.extra.array_view()[n.lhs : n.rhs];
+	return self.extra.array_view()[n.lhs:n.rhs];
 }
 
 <* Total node count, including the NONE sentinel at index 0. *>

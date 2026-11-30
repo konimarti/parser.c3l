@@ -873,12 +873,7 @@ fn NodeId parse_postfix(Parser* p, NodeId lhs, uint first) @local
 				lhs = p.finish(MEMBER_ACCESS, dot, first, lhs, err);
 			}
 		}
-		else if (t == PLUSPLUS)
-		{
-			uint op = p.advance();
-			lhs = p.finish(POSTFIX, op, first, lhs);
-		}
-		else if (t == MINUSMINUS)
+		else if (t == PLUSPLUS || t == MINUSMINUS || t == BIT_NOT)
 		{
 			uint op = p.advance();
 			lhs = p.finish(POSTFIX, op, first, lhs);
@@ -892,11 +887,6 @@ fn NodeId parse_postfix(Parser* p, NodeId lhs, uint first) @local
 		{
 			uint op = p.advance();
 			lhs = p.finish(FORCE_UNWRAP, op, first, lhs);
-		}
-		else if (t == BIT_NOT)
-		{
-			uint op = p.advance();
-			lhs = p.finish(POSTFIX, op, first, lhs);
 		}
 		else
 		{
