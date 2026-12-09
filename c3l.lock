@@ -1,2 +1,2 @@
 # c3l.lock v1 - written by c3l, do not edit by hand
-lexer	git	http://github.com/konimarti/lexer.c3l	-	v0.1.1	commit:13c9548e1ce11711ebfedb99cc141e0b069a3371	content:0b296eee3eccc88956bdbdd7bcc20afe8ec80adc379c38f51f2db79ff462f3e2	direct	-
+lexer	git	http://github.com/konimarti/lexer.c3l	-	commit:3604c35c56ac	commit:3604c35c56ac2ac53182918079beede859cb9c84	content:a4a8c98c8a66be412bfc1f3b00b287aacddcdb14b56fa9c4f4f5d3f12ff24361	direct	-

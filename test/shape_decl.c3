@@ -421,3 +421,28 @@ fn void members_sharing_a_type_do_not_share_a_node()
 	}
 	assert(r.toks.text_at(r.ast.node(members[2]).last_tok) == ";", "the last member ends with the ';'");
 }
+
+fn void ct_featdef_without_default_at_top_level()
+{
+	ParseResult r = parser::parse(mem, "$featdef MY_FEATURE;");
+	defer r.free();
+	assert(!r.has_errors(), "a top-level $featdef without a default must parse cleanly");
+	NodeId decl = r.ast.children(r.ast.root)[0];
+	Node* n = r.ast.node(decl);
+	assert(n.kind == CT_FEATDEF_DECL, "expected CT_FEATDEF_DECL, got %s", n.kind);
+	assert(r.toks.text_at(n.tok) == "MY_FEATURE", "the feature name is the node's tok");
+	NodeId[] kids = r.ast.children(decl);
+	assert(kids[0] == parser::NONE, "no default value was given");
+}
+
+fn void ct_featdef_with_default_at_top_level()
+{
+	ParseResult r = parser::parse(mem, "$featdef MY_FEATURE = $feat(LINUX) || $feat(BSD);");
+	defer r.free();
+	assert(!r.has_errors(), "a top-level $featdef with a default must parse cleanly");
+	NodeId decl = r.ast.children(r.ast.root)[0];
+	Node* n = r.ast.node(decl);
+	assert(n.kind == CT_FEATDEF_DECL, "expected CT_FEATDEF_DECL, got %s", n.kind);
+	NodeId[] kids = r.ast.children(decl);
+	assert(kids[0] != parser::NONE, "the default value must be recorded");
+}

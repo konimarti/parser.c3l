@@ -141,6 +141,7 @@
  | CT_ECHO_DECL          | expr                                          |
  | CT_ASSERT_DECL        | condition, message-or-NONE, extra-arg...      |
  | CT_ERROR_DECL         | message, extra-arg...                         |
+ | CT_FEATDEF_DECL       | init-or-NONE                                  |
  | TYPEDEF_DECL          | target type, implemented-interface `TYPE_*`...|
  | ALIAS_DECL            | value/type/PATH node, attribute `ATTR`...     |
  | ERROR_DECL /          | whatever could be parsed inside the broken    |
@@ -244,6 +245,7 @@ enum NodeKind : ushort (NodeFamily family)
 	CT_ASSERT_DECL   { NodeFamily.DECL },
 	CT_ECHO_DECL     { NodeFamily.DECL },
 	CT_ERROR_DECL    { NodeFamily.DECL },
+	CT_FEATDEF_DECL  { NodeFamily.DECL },
 	CT_EXPAND        { NodeFamily.DECL },
 	PARAM            { NodeFamily.DECL },
 	MEMBER           { NodeFamily.DECL },
@@ -479,6 +481,7 @@ fn bool NodeKind.is_list_bearing(self)
 		case CT_ECHO_DECL:
 		case CT_ASSERT_DECL:
 		case CT_ERROR_DECL:
+		case CT_FEATDEF_DECL:
 		case TYPEDEF_DECL:
 		case ALIAS_DECL:
 		case ERROR_DECL:

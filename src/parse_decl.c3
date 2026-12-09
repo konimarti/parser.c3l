@@ -79,6 +79,8 @@ fn NodeId parse_decl(Parser* p)
 			return parse_ct_echo(p);
 		case CT_ERROR:
 			return parse_ct_error(p);
+		case CT_FEATDEF:
+			return parse_ct_featdef(p);
 		case STATIC:
 		case TLOCAL:
 			return parse_global(p);
@@ -1547,4 +1549,22 @@ fn NodeId parse_ct_error(Parser* p) @local
 
 	NodeId[<2>] range = p.ast.add_children(kids.to_tarray());
 	return p.finish(CT_ERROR_DECL, kw, first, range[0], range[1]);
+}
+
+fn NodeId parse_ct_featdef(Parser* p) @local
+{
+	if (!p.enter()) return p.sync_decl();
+	defer p.leave();
+
+	uint first = p.pos;
+	p.advance();
+	uint name = expect_name(p, CONST_IDENT, "expected a feature name, like '$featdef MY_FEATURE;'", first);
+
+	NodeId init = NONE;
+	if (p.match(EQ)) init = parse_expr(p);
+	p.expect(EOS, "expected ';'");
+
+	NodeId[] kids = { init };
+	NodeId[<2>] range = p.ast.add_children(kids);
+	return p.finish(CT_FEATDEF_DECL, name, first, range[0], range[1]);
 }
