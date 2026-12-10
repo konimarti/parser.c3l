@@ -26,7 +26,8 @@ tools. Implemented in pure C3, depending only on
 
 - **One generic visitor.** `parser::walk` depth-first visits every node,
   parents before children; a visitor returns `false` to stop descending into
-  one subtree without affecting the rest of the walk.
+  one subtree without affecting the rest of the walk. It does not recurse, so a
+  very deep tree (a long operator chain) cannot overflow the stack.
 
 - **Verified against the real compiler, not a second grammar spec.** The test
   suite parses the real C3 standard library and compiler test suite (a

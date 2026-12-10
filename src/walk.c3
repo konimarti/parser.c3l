@@ -18,13 +18,34 @@ alias VisitFn = fn bool(Ast* ast, NodeId id, any ctx);
  Visit `root` and its descendants, depth first, parents first.
 
  Stops descending where `visit` returns false. Skips NONE edges, so a visitor
- never sees the sentinel.
+ never sees the sentinel. The nodes still to visit are kept on the heap, so
+ the depth of the tree is not limited by the call stack.
 *>
 fn void walk(Ast* ast, NodeId root, VisitFn visit, any ctx = null)
 {
 	if (root == NONE) return;
-	if (!visit(ast, root, ctx)) return;
-	foreach (kid : child_ids(ast, root)) walk(ast, kid, visit, ctx);
+	List{NodeId} pending;
+	pending.init(mem);
+	defer pending.free();
+	pending.push(root);
+	while (pending.len())
+	{
+		NodeId id = pending.pop()!!;
+		if (!visit(ast, id, ctx)) continue;
+		// Pushed last child first, so that the first one is visited next.
+		Node* n = ast.node(id);
+		if (n.kind.is_list_bearing())
+		{
+			NodeId[] kids = ast.children(id);
+			for (sz i = kids.len; i > 0; i--)
+			{
+				if (kids[i - 1] != NONE) pending.push(kids[i - 1]);
+			}
+			continue;
+		}
+		if (n.rhs != NONE) pending.push(n.rhs);
+		if (n.lhs != NONE) pending.push(n.lhs);
+	}
 }
 
 <*
