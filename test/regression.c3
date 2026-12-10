@@ -317,3 +317,42 @@ fn void a_malformed_exec_is_reported() @test
 		release(&r, &t);
 	}
 }
+
+fn bool record_type_kinds(Ast* ast, NodeId id, any ctx) @local
+{
+	List{NodeKind}* kinds = anycast(ctx, List{NodeKind})!!;
+	if (ast.kind(id).is_type()) kinds.push(ast.kind(id));
+	return true;
+}
+
+fn void foreach_variables_carry_their_types() @test
+{
+	TrackingAllocator t;
+	t.init(mem);
+	defer t.free();
+	ParseResult r = parser::parse(&t, "module a; fn void f() { foreach (int i, Foo* x : list) {} foreach (y : list) {} }");
+	assert(!r.has_errors(), "the input parses cleanly");
+
+	List{NodeKind} kinds;
+	kinds.tinit();
+	parser::walk(&r.ast, r.ast.root, &record_type_kinds, &kinds);
+	// The return type of `f`, then `int`, then `Foo*` and the `Foo` inside it.
+	assert(kinds.array_view() == (NodeKind[]){ TYPE_BASE, TYPE_BASE, TYPE_PTR, TYPE_NAME },
+		"walk saw %s", kinds.array_view());
+
+	DString out;
+	out.init(tmem);
+	for (NodeId id = 1; id < r.ast.len(); id++)
+	{
+		if (r.ast.kind(id) != FOREACH) continue;
+		// collection, body, variable...
+		foreach (variable : r.ast.children(id)[2..])
+		{
+			assert(r.ast.kind(variable) == IDENT, "a loop variable is an IDENT");
+			render(&r, variable, &out);
+		}
+	}
+	assert(out.str_view() == "IDENT:i(TYPE_BASE:int())IDENT:x(TYPE_PTR:*(TYPE_NAME:Foo()))IDENT:y()",
+		"got %s", out.str_view());
+	release(&r, &t);
+}

@@ -63,6 +63,15 @@
  |-----------|---------------|--------------------|------|
  | TYPE_NAME | the type name | qualifier PATH/NONE | NONE |
 
+ **An `IDENT` that names a `foreach` / `foreach_r` variable is the other
+ exception:** its `lhs` is the variable's type, or `NONE` when none is written
+ (`foreach (int i, x : list)` has one of each). Its span starts at the name or,
+ with a type, at the type. Every other `IDENT` is a leaf.
+
+ | Kind                     | tok      | lhs       | rhs  |
+ |--------------------------|----------|-----------|------|
+ | IDENT (foreach variable) | the name | type/NONE | NONE |
+
  **Shape 2 - a child list.** `lhs` is the start index into `Ast.extra` and
  `rhs` is the count. Reach them only through `Ast.children`, never by indexing
  `extra`. Each kind has a fixed prefix, then a variadic tail where noted;
