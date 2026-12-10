@@ -325,6 +325,16 @@ fn NodeId parse_expr_rest(Parser* p, NodeId lhs, uint start, Prec min)
 	return lhs;
 }
 
+<* The operand of a cast to `type_node`; the cast begins at the '(' `first`. *>
+fn NodeId parse_cast_operand(Parser* p, NodeId type_node, uint first) @local
+{
+	bool saved = p.no_init_list;
+	p.no_init_list = false;
+	NodeId operand = parse_expr(p, Prec.UNARY);
+	p.no_init_list = saved;
+	return p.finish(CAST, first, first, type_node, operand);
+}
+
 <* Parse prefix operators or primary expressions. *>
 fn NodeId parse_prefix_or_primary(Parser* p, Prec min) @local
 {
@@ -388,11 +398,7 @@ fn NodeId parse_prefix_or_primary(Parser* p, Prec min) @local
 			p.advance(); // consume '('
 			NodeId type_node = parse_type(p);
 			p.expect(RPAREN, "expected ')' after cast type");
-			bool saved = p.no_init_list;
-			p.no_init_list = false;
-			NodeId operand = parse_expr(p, Prec.UNARY);
-			p.no_init_list = saved;
-			return p.finish(CAST, first, first, type_node, operand);
+			return parse_cast_operand(p, type_node, first);
 		}
 		// Regular parenthesized expression.
 		p.advance(); // consume '('
@@ -401,6 +407,12 @@ fn NodeId parse_prefix_or_primary(Parser* p, Prec min) @local
 		NodeId inner = parse_expr(p, Prec.LOWEST);
 		p.no_init_list = saved;
 		p.expect(RPAREN, "expected ')'");
+		// `((int))x`: as in c3c, a parenthesised expression that turns out to
+		// be a type casts the operand that follows it.
+		if (inner != NONE && p.ast.kind(inner).is_type() && can_start_unary_expr(p.peek_type()))
+		{
+			return parse_cast_operand(p, inner, first);
+		}
 		return inner;
 	}
 

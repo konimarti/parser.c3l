@@ -107,3 +107,65 @@ fn void walk_visits_parents_first_left_to_right_and_skips_on_false() @test
 	assert(visited == 0, "NONE is never visited");
 	release(&r, &t);
 }
+
+<* The tree under `id` as `KIND:token(child child)`, so that two trees compare as strings. *>
+fn void render(ParseResult* r, NodeId id, DString* out) @local
+{
+	out.appendf("%s:%s(", r.ast.kind(id), r.toks.text_at(r.ast.node(id).tok));
+	foreach (kid : parser::child_ids(&r.ast, id)) render(r, kid, out);
+	out.append(")");
+}
+
+<* The tree of `expr` as the value of `x = expr;`. *>
+fn String tree_of(String expr) @local
+{
+	TrackingAllocator t;
+	t.init(mem);
+	defer t.free();
+	ParseResult r = parser::parse(&t, string::tformat("module a; fn void f() { x = %s; }", expr));
+	assert(!r.has_errors(), "%s: %s", expr, r.errors.len() ? r.errors[0].msg : "lex error");
+	DString out;
+	out.init(tmem);
+	for (NodeId i = 1; i < r.ast.len(); i++)
+	{
+		if (r.ast.kind(i) == ASSIGN) render(&r, r.ast.node(i).rhs, &out);
+	}
+	release(&r, &t);
+	return out.str_view();
+}
+
+fn void assert_same_tree(String expr, String plain) @local
+{
+	String got = tree_of(expr);
+	String want = tree_of(plain);
+	assert(got == want, "%s gives %s, but %s gives %s", expr, got, plain, want);
+}
+
+fn void a_cast_type_may_have_extra_parentheses() @test
+{
+	assert_same_tree("((int))p[0]", "(int)p[0]");
+	assert_same_tree("(((int)))p[0]", "(int)p[0]");
+	assert_same_tree("((int*))p", "(int*)p");
+	assert_same_tree("((int[4]))p", "(int[4])p");
+	assert_same_tree("((a::Foo))p", "(a::Foo)p");
+	assert_same_tree("((Foo))p", "(Foo)p");
+	assert_same_tree("((int)) - b", "(int) - b");
+	assert_same_tree("((int))(b)", "(int)(b)");
+	assert_same_tree("(((int))p[0])", "(int)p[0]");
+	// A parenthesised type before braces casts the initializer list.
+	assert_same_tree("((Foo)){ 1 }", "(Foo){ 1 }");
+	assert(tree_of("((int))p[0]") == "CAST:((TYPE_BASE:int()SUBSCRIPT:[(IDENT:p()INT_LIT:0()))",
+		"got %s", tree_of("((int))p[0]"));
+}
+
+fn void parentheses_around_a_value_are_not_a_cast() @test
+{
+	assert_same_tree("((a))", "a");
+	assert_same_tree("((a))(b)", "a(b)");
+	assert_same_tree("((a)) - b", "a - b");
+	assert_same_tree("((a))[0]", "a[0]");
+	assert_same_tree("((A_CONST)) - b", "A_CONST - b");
+	assert_same_tree("((int)x)", "(int)x");
+	assert_same_tree("((Foo)(x))", "(Foo)x");
+	assert_same_tree("((int::max)) - b", "int::max - b");
+}
