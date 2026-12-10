@@ -1448,6 +1448,10 @@ fn NodeId parse_excuse(Parser* p) @local
 }
 
 // --- top-level compile-time directives --------------------------------------------
+//
+// `$expand`, `$assert`, `$echo` and `$error` are statements too, so
+// parse_stmt.c3 calls those four as well. They rely on the caller's depth
+// guard and do no recovery of their own, which differs between the two.
 
 fn NodeId parse_ct_include(Parser* p) @local
 {
@@ -1468,11 +1472,8 @@ fn NodeId parse_ct_include(Parser* p) @local
 	return p.finish(CT_INCLUDE, kw, first, range[0], range[1]);
 }
 
-fn NodeId parse_ct_expand(Parser* p) @local
+fn NodeId parse_ct_expand(Parser* p)
 {
-	if (!p.enter()) return p.sync_decl();
-	defer p.leave();
-
 	uint first = p.pos;
 	uint kw = p.advance();
 	p.expect(LPAREN, "expected '('");
@@ -1489,11 +1490,8 @@ fn NodeId parse_ct_expand(Parser* p) @local
 	return p.finish(CT_EXPAND, kw, first, range[0], range[1]);
 }
 
-fn NodeId parse_ct_assert(Parser* p) @local
+fn NodeId parse_ct_assert(Parser* p)
 {
-	if (!p.enter()) return p.sync_decl();
-	defer p.leave();
-
 	uint first = p.pos;
 	uint kw = p.advance();
 	NodeId cond = parse_expr(p);
@@ -1516,11 +1514,8 @@ fn NodeId parse_ct_assert(Parser* p) @local
 	return p.finish(CT_ASSERT_DECL, kw, first, range[0], range[1]);
 }
 
-fn NodeId parse_ct_echo(Parser* p) @local
+fn NodeId parse_ct_echo(Parser* p)
 {
-	if (!p.enter()) return p.sync_decl();
-	defer p.leave();
-
 	uint first = p.pos;
 	uint kw = p.advance();
 	NodeId value = parse_expr(p);
@@ -1533,11 +1528,8 @@ fn NodeId parse_ct_echo(Parser* p) @local
 	return p.finish(CT_ECHO_DECL, kw, first, range[0], range[1]);
 }
 
-fn NodeId parse_ct_error(Parser* p) @local
+fn NodeId parse_ct_error(Parser* p)
 {
-	if (!p.enter()) return p.sync_decl();
-	defer p.leave();
-
 	uint first = p.pos;
 	uint kw = p.advance();
 	NodeId message = parse_expr(p);

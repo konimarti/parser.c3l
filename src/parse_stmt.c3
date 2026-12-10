@@ -74,10 +74,10 @@ fn NodeId dispatch_stmt(Parser* p, List{NodeId}* list) @local
 		case CT_SWITCH: return parse_ct_switch_stmt(p);
 		case CT_FOR: return parse_ct_for_stmt(p);
 		case CT_FOREACH: return parse_ct_foreach_stmt(p);
-		case CT_ECHO: return parse_ct_line_stmt(p, CT_ECHO);
-		case CT_ASSERT: return parse_ct_line_stmt(p, CT_ASSERT);
-		case CT_ERROR: return parse_ct_line_stmt(p, CT_ERROR);
-		case CT_EXPAND: return parse_ct_line_stmt(p, CT_EXPAND);
+		case CT_ECHO: return parse_ct_echo(p);
+		case CT_ASSERT: return parse_ct_assert(p);
+		case CT_ERROR: return parse_ct_error(p);
+		case CT_EXPAND: return parse_ct_expand(p);
 		case CT_TYPE_IDENT:
 			if (p.peek_type(1) == EQ) return parse_ct_type_stmt(p);
 			return parse_decl_stmt(p, list);
@@ -896,14 +896,6 @@ fn NodeId parse_ct_foreach_stmt(Parser* p) @local
 	foreach (v : vars.to_tarray()) kids.push(v);
 	NodeId[<2>] range = p.ast.add_children(kids.to_tarray());
 	return p.finish(CT_FOREACH, kw, first, range[0], range[1]);
-}
-
-fn NodeId parse_ct_line_stmt(Parser* p, TokenType marker) @local
-{
-	uint first = p.pos; uint kw = p.advance();
-	while (!p.at_end() && !p.at(EOS)) p.advance(); p.expect(EOS, "expected ';' after compile-time statement");
-	p.require_balanced(first);
-	return p.finish(marker == CT_ECHO ? CT_ECHO_DECL : marker == CT_ASSERT ? CT_ASSERT_DECL : marker == CT_ERROR ? CT_ERROR_DECL : CT_EXPAND, kw, first);
 }
 
 fn NodeId parse_ct_type_stmt(Parser* p) @local

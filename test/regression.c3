@@ -169,3 +169,99 @@ fn void parentheses_around_a_value_are_not_a_cast() @test
 	assert_same_tree("((Foo)(x))", "(Foo)x");
 	assert_same_tree("((int::max)) - b", "int::max - b");
 }
+
+<* The tree under the first node of `kind` in `src`, which must parse cleanly. *>
+fn String first_tree(String src, NodeKind kind) @local
+{
+	TrackingAllocator t;
+	t.init(mem);
+	defer t.free();
+	ParseResult r = parser::parse(&t, src);
+	assert(!r.has_errors(), "%s: %s", src, r.errors.len() ? r.errors[0].msg : "lex error");
+	DString out;
+	out.init(tmem);
+	for (NodeId i = 1; i < r.ast.len(); i++)
+	{
+		if (r.ast.kind(i) != kind) continue;
+		render(&r, i, &out);
+		break;
+	}
+	release(&r, &t);
+	return out.str_view();
+}
+
+fn void compile_time_statements_keep_their_expressions() @test
+{
+	TrackingAllocator t;
+	t.init(mem);
+	defer t.free();
+	ParseResult r = parser::parse(&t, `module a;
+fn void f()
+{
+	g(x, $s[^1] == '+' ? $s : $l, 1);
+	$error "o" +++ ($r.len > 0 ??? $r : $s) +++ "x";
+	$error "o", $s[^1] == '+' ? $s : $l, 1;
+}
+macro @m($s)
+{
+	$assert true : "a", $s[^1] == '+' ? $s : $l;
+}
+`);
+	assert(!r.has_errors(), "the input parses cleanly");
+	// `a ??? b : c` is the compile-time ternary: a TERNARY with its own token.
+	int ternaries = 0;
+	int compile_time = 0;
+	for (NodeId i = 1; i < r.ast.len(); i++)
+	{
+		if (r.ast.kind(i) != TERNARY) continue;
+		ternaries++;
+		if (r.toks.text_at(r.ast.node(i).tok) == "???") compile_time++;
+	}
+	assert(ternaries == 4, "expected 4 TERNARY nodes, got %d", ternaries);
+	assert(compile_time == 1, "expected one '???', got %d", compile_time);
+	release(&r, &t);
+}
+
+fn void compile_time_statements_have_the_top_level_shape() @test
+{
+	String[2][*] cases = {
+		{ "$echo a + b;", "CT_ECHO_DECL:$echo(BINARY:+(IDENT:a()IDENT:b()))" },
+		{ "$assert a;", "CT_ASSERT_DECL:$assert(IDENT:a())" },
+		{ `$assert a : "m", b, c;`, `CT_ASSERT_DECL:$assert(IDENT:a()STRING_LIT:"m"()IDENT:b()IDENT:c())` },
+		{ `$error "m";`, `CT_ERROR_DECL:$error(STRING_LIT:"m"())` },
+		{ `$error "m", b;`, `CT_ERROR_DECL:$error(STRING_LIT:"m"()IDENT:b())` },
+		{ `$expand("x");`, `CT_EXPAND:$expand(STRING_LIT:"x"())` },
+	};
+	foreach (c : cases)
+	{
+		NodeKind kind = c[1].starts_with("CT_ECHO") ? NodeKind.CT_ECHO_DECL
+			: c[1].starts_with("CT_ASSERT") ? NodeKind.CT_ASSERT_DECL
+			: c[1].starts_with("CT_ERROR") ? NodeKind.CT_ERROR_DECL : NodeKind.CT_EXPAND;
+		String top = first_tree(string::tformat("module a; %s", c[0]), kind);
+		String body = first_tree(string::tformat("module a; fn void f() { %s }", c[0]), kind);
+		assert(top == c[1], "top level %s gives %s", c[0], top);
+		assert(body == c[1], "statement %s gives %s", c[0], body);
+	}
+}
+
+fn void malformed_compile_time_statements_are_reported() @test
+{
+	String[*] broken = {
+		"$echo;", "$echo a b;", "$assert;", "$assert a : ;", "$assert a, b;", "$assert a : b, ;",
+		"$error;", `$error "m", ;`, "$error a b;", "$expand;", "$expand x;", "$expand();", "$expand(x;",
+		"$echo (a;", "$echo a", "$assert", "$error", "$expand(",
+	};
+	foreach (stmt : broken)
+	{
+		foreach (format : (String[]){ "module a; fn void f() { %s }", "module a; fn void f() { %s", "module a; %s" })
+		{
+			TrackingAllocator t;
+			t.init(mem);
+			defer t.free();
+			String src = string::tformat(format, stmt);
+			ParseResult r = parser::parse(&t, src);
+			assert(r.has_errors(), "no error for: %s", src);
+			release(&r, &t);
+		}
+	}
+}

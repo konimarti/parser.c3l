@@ -137,7 +137,9 @@
  | DECL                  | `ATTR`... (both the attrs before `=` and the  |
  |                       | aliased attribute list after it)              |
  | CT_INCLUDE            | filename expr                                 |
- | CT_EXPAND             | expr                                          |
+ | CT_EXPAND             | expr, attribute `ATTR`... (top level only);   |
+ |                       | also a compile-time type assignment           |
+ |                       | `$Type = expr;`, whose `tok` is `$Type`       |
  | CT_ECHO_DECL          | expr                                          |
  | CT_ASSERT_DECL        | condition, message-or-NONE, extra-arg...      |
  | CT_ERROR_DECL         | message, extra-arg...                         |
@@ -173,6 +175,8 @@
    and starts at its name. The last one ends with the `;`.
  - **`@simd`** after a vector type is part of the type: it has no node of its
    own, TYPE_VEC's span ends with it, and the TYPE_VEC stands for it.
+ - **Compile-time statements.** CT_EXPAND, CT_ECHO_DECL, CT_ASSERT_DECL and
+   CT_ERROR_DECL have the same shape inside a function body as at top level.
  - **Comma lists in one slot.** `a, b` in a `for` / `$for` clause or in a
    condition is a left-deep BINARY chain whose `tok` is the comma.
  - **`case a..b:`** has a RANGE as its label.
