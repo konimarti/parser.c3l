@@ -19,9 +19,6 @@
    - Attribute names may not carry a module-path qualifier
      (`somepkg::@attr`); only bare `@ident`/`@Type` is parsed. `ATTR`'s
      reserved qualifier child (see ast.c3) is therefore always `NONE`.
-   - `$exec(...)` top-level directives are not parsed (no dedicated NodeKind
-     exists for them, and grammar.y itself marks the construct "to fix").
-     They fall through to `sync_decl`'s recovery.
 *>
 module c3::parser;
 
