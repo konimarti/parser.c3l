@@ -73,6 +73,8 @@ fn NodeId parse_decl(Parser* p)
 			return parse_ct_include(p);
 		case CT_EXPAND:
 			return parse_ct_expand(p);
+		case CT_EXEC:
+			return parse_ct_exec(p);
 		case CT_ASSERT:
 			return parse_ct_assert(p);
 		case CT_ECHO:
@@ -1488,6 +1490,27 @@ fn NodeId parse_ct_expand(Parser* p)
 	foreach (a : attrs) kids.push(a);
 	NodeId[<2>] range = p.ast.add_children(kids.to_tarray());
 	return p.finish(CT_EXPAND, kw, first, range[0], range[1]);
+}
+
+<* `$exec(command, {arguments}?, stdin?) @attributes;`, a declaration only. *>
+fn NodeId parse_ct_exec(Parser* p) @local
+{
+	uint first = p.pos;
+	uint kw = p.advance();
+	p.expect(LPAREN, "expected '(' after '$exec'");
+
+	List{NodeId} kids;
+	kids.tinit();
+	do
+	{
+		kids.push(parse_expr(p));
+	} while (p.match(COMMA));
+	p.expect(RPAREN, "expected ')'");
+	foreach (a : parse_attributes(p)) kids.push(a);
+	p.expect(EOS, "expected ';'");
+
+	NodeId[<2>] range = p.ast.add_children(kids.to_tarray());
+	return p.finish(CT_EXEC, kw, first, range[0], range[1]);
 }
 
 fn NodeId parse_ct_assert(Parser* p)

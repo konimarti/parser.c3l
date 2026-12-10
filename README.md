@@ -29,6 +29,9 @@ tools. Implemented in pure C3, depending only on
   one subtree without affecting the rest of the walk. It does not recurse, so a
   very deep tree (a long operator chain) cannot overflow the stack.
 
+- **Compile-time declarations are nodes.** A top-level `$exec(...)` is a
+  `CT_EXEC` node holding its arguments.
+
 - **Verified against the real compiler, not a second grammar spec.** The test
   suite parses the real C3 standard library and compiler test suite (a
   sibling `c3c` checkout) and checks for zero unexpected `ERROR_*` nodes on

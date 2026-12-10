@@ -137,6 +137,9 @@
  | DECL                  | `ATTR`... (both the attrs before `=` and the  |
  |                       | aliased attribute list after it)              |
  | CT_INCLUDE            | filename expr                                 |
+ | CT_EXEC               | command expr, then if written the argument    |
+ |                       | `INIT_LIST` and the stdin expr, attribute     |
+ |                       | `ATTR`...                                     |
  | CT_EXPAND             | expr, attribute `ATTR`... (top level only);   |
  |                       | also a compile-time type assignment           |
  |                       | `$Type = expr;`, whose `tok` is `$Type`       |
@@ -251,6 +254,7 @@ enum NodeKind : ushort (NodeFamily family)
 	CT_ERROR_DECL    { NodeFamily.DECL },
 	CT_FEATDEF_DECL  { NodeFamily.DECL },
 	CT_EXPAND        { NodeFamily.DECL },
+	CT_EXEC          { NodeFamily.DECL },
 	PARAM            { NodeFamily.DECL },
 	MEMBER           { NodeFamily.DECL },
 	ENUM_CONST       { NodeFamily.DECL },
@@ -482,6 +486,7 @@ fn bool NodeKind.is_list_bearing(self)
 		case CONSTSET:
 		case CT_INCLUDE:
 		case CT_EXPAND:
+		case CT_EXEC:
 		case CT_ECHO_DECL:
 		case CT_ASSERT_DECL:
 		case CT_ERROR_DECL:

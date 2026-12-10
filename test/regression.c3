@@ -265,3 +265,55 @@ fn void malformed_compile_time_statements_are_reported() @test
 		}
 	}
 }
+
+fn void a_top_level_exec_is_a_declaration_holding_its_arguments() @test
+{
+	TrackingAllocator t;
+	t.init(mem);
+	defer t.free();
+	ParseResult r = parser::parse(&t, `module a;
+$exec("echo", { "const int X = 1;" });
+fn void f() {}
+`);
+	assert(!r.has_errors(), "%s", r.errors.len() ? r.errors[0].msg : "lex error");
+	NodeId[] decls = r.ast.children(r.ast.root);
+	assert(decls.len == 3, "module, $exec and fn, got %d declarations", decls.len);
+	DString out;
+	out.init(tmem);
+	render(&r, decls[1], &out);
+	assert(out.str_view() == `CT_EXEC:$exec(STRING_LIT:"echo"()INIT_LIST:{(STRING_LIT:"const int X = 1;"()))`,
+		"got %s", out.str_view());
+	assert(r.ast.kind(decls[1]).is_decl(), "$exec is a declaration");
+	release(&r, &t);
+}
+
+fn void exec_takes_stdin_and_attributes() @test
+{
+	TrackingAllocator t;
+	t.init(mem);
+	defer t.free();
+	ParseResult r = parser::parse(&t, `module a; $exec("a"); $exec("b", {}, "in") @if(X); fn void f() {}`);
+	assert(!r.has_errors(), "%s", r.errors.len() ? r.errors[0].msg : "lex error");
+	NodeId[] decls = r.ast.children(r.ast.root);
+	assert(decls.len == 4, "got %d declarations", decls.len);
+	assert(r.ast.children(decls[1]).len == 1, "command only");
+	NodeId[] full = r.ast.children(decls[2]);
+	assert(full.len == 4 && r.ast.kind(full[3]) == ATTR, "command, arguments, stdin, attribute");
+	release(&r, &t);
+}
+
+fn void a_malformed_exec_is_reported() @test
+{
+	String[*] broken = {
+		"$exec;", "$exec();", `$exec("a";`, `$exec("a",);`, `$exec("a")`, "$exec(", "$exec",
+	};
+	foreach (decl : broken)
+	{
+		TrackingAllocator t;
+		t.init(mem);
+		defer t.free();
+		ParseResult r = parser::parse(&t, string::tformat("module a; %s", decl));
+		assert(r.has_errors(), "no error for: %s", decl);
+		release(&r, &t);
+	}
+}
